@@ -2,6 +2,7 @@ package com.aster.mobile.state
 
 import com.aster.mobile.net.QueuedRequest
 import com.aster.mobile.net.UiMessage
+import com.aster.mobile.net.UploadedAttachment
 
 /**
  * Optimistic-send state machine + history merge, ported from docs/web-client.md §5.
@@ -18,6 +19,7 @@ data class OutgoingMessage(
     val status: OutgoingStatus = OutgoingStatus.SENDING,
     val steer: Boolean = false,
     val error: String? = null,
+    val attachments: List<UploadedAttachment> = emptyList(),
 )
 
 /** Flattened row consumed by the chat list. */
@@ -37,6 +39,7 @@ data class ChatItem(
     val toolFailed: Boolean = false,
     val errorCode: String? = null,
     val hostSource: String? = null,
+    val attachments: List<UploadedAttachment> = emptyList(),
 )
 
 object Conversation {
@@ -55,12 +58,26 @@ object Conversation {
         server: List<UiMessage>,
         outgoing: List<OutgoingMessage>,
         remoteSteers: List<OutgoingMessage>,
+        queued: List<QueuedRequest>? = null,
     ): List<ChatItem> {
         val serverUserKeys = HashSet<String>()
         for (m in server) {
             if (m.role != "user") continue
             m.clientMessageId?.takeIf { it.isNotBlank() }?.let { serverUserKeys.add(it) }
             m.requestId?.takeIf { it.isNotBlank() }?.let { serverUserKeys.add(it) }
+        }
+
+        // Only hide a QUEUED outgoing bubble when it is actually rendered in the visible
+        // queue panel (or when caller omits `queued` for legacy tests). If the worker already
+        // claimed it (queue is empty) before HTTP 202 / RequestRunning reconciled, keep the
+        // user bubble visible in chat so a sent message can never vanish from both surfaces.
+        val queuedKeys: Set<String>? = queued?.let { list ->
+            HashSet<String>(list.size * 2).apply {
+                for (q in list) {
+                    if (q.clientMessageId.isNotBlank()) add(q.clientMessageId)
+                    if (q.requestId.isNotBlank()) add(q.requestId)
+                }
+            }
         }
 
         val out = ArrayList<ChatItem>(server.size + outgoing.size + remoteSteers.size)
@@ -70,7 +87,12 @@ object Conversation {
             val durable = (o.clientMessageId.isNotBlank() && serverUserKeys.contains(o.clientMessageId)) ||
                 (o.requestId != null && serverUserKeys.contains(o.requestId))
             if (durable) continue
-            if (o.status == OutgoingStatus.QUEUED) continue
+            if (o.status == OutgoingStatus.QUEUED && !o.steer) {
+                val visibleInQueuePanel = queuedKeys == null ||
+                    (o.clientMessageId.isNotBlank() && queuedKeys.contains(o.clientMessageId)) ||
+                    (o.requestId != null && queuedKeys.contains(o.requestId))
+                if (visibleInQueuePanel) continue
+            }
             out += fromOutgoing(o)
         }
 
@@ -100,6 +122,7 @@ object Conversation {
         toolFailed = m.tool?.status == "failed",
         errorCode = m.errorCode,
         hostSource = m.hostSource,
+        attachments = m.attachments,
     )
 
     fun fromOutgoing(o: OutgoingMessage): ChatItem = ChatItem(
@@ -121,11 +144,46 @@ object Conversation {
             (o.requestId?.startsWith("steer:") == true),
         local = true,
         errorCode = o.error,
+        attachments = o.attachments,
     )
 
-    /** POST /messages 202 landed: stamp the server requestId, keep optimistic row visible. */
-    fun markSubmitted(o: OutgoingMessage, requestId: String): OutgoingMessage =
-        o.copy(requestId = requestId, status = OutgoingStatus.QUEUED)
+    /**
+     * POST /messages 202 landed: stamp the server requestId without ever downgrading a
+     * message that SSE already promoted to RUNNING / DONE / FAILED.
+     */
+    fun markSubmitted(
+        o: OutgoingMessage,
+        requestId: String,
+        activeRequestId: String? = null,
+        activeStatus: String? = null,
+    ): OutgoingMessage {
+        val nextStatus = when {
+            o.status == OutgoingStatus.DONE ||
+                o.status == OutgoingStatus.FAILED ||
+                o.status == OutgoingStatus.STEER ||
+                o.status == OutgoingStatus.RUNNING -> o.status
+            activeRequestId == requestId && activeStatus == "running" -> OutgoingStatus.RUNNING
+            else -> OutgoingStatus.QUEUED
+        }
+        return o.copy(requestId = requestId, status = nextStatus)
+    }
+
+    /** SSE `request.queued` landed: stamp requestId without downgrading RUNNING/DONE/FAILED. */
+    fun markQueued(
+        o: OutgoingMessage,
+        requestId: String,
+        activeRequestId: String? = null,
+        activeStatus: String? = null,
+    ): OutgoingMessage = markSubmitted(o, requestId, activeRequestId, activeStatus)
+
+    /** SSE `request.running` landed: promote SENDING/QUEUED to RUNNING without downgrading DONE/FAILED. */
+    fun markRunning(o: OutgoingMessage, requestId: String): OutgoingMessage {
+        val nextStatus = when (o.status) {
+            OutgoingStatus.DONE, OutgoingStatus.FAILED -> o.status
+            else -> OutgoingStatus.RUNNING
+        }
+        return o.copy(requestId = requestId, status = nextStatus)
+    }
 
     /** steer 202 accepted: re-key to `steer:<clientMessageId>`, mark done —原 request 收尾不归它管. */
     fun markSteerAccepted(o: OutgoingMessage, steerId: String): OutgoingMessage =

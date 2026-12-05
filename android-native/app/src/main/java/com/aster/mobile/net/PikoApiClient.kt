@@ -1,5 +1,7 @@
 package com.aster.mobile.net
 
+import android.content.ContentResolver
+import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -7,10 +9,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -173,16 +179,91 @@ class PikoApiClient(
         return decode(get("/api/v1/messages$query"))
     }
 
-    suspend fun sendMessage(clientMessageId: String, text: String): SubmitMessageResponse =
-        decode(post("/api/v1/messages", PikoJson.encodeToString(SubmitMessageRequest(clientMessageId, text))))
+    suspend fun sendMessage(
+        clientMessageId: String,
+        text: String,
+        attachmentIds: List<String> = emptyList(),
+    ): SubmitMessageResponse =
+        decode(
+            post(
+                "/api/v1/messages",
+                PikoJson.encodeToString(
+                    SubmitMessageRequest(
+                        clientMessageId = clientMessageId,
+                        text = text,
+                        attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+                    )
+                ),
+            )
+        )
 
-    suspend fun steer(requestId: String, clientMessageId: String, text: String): SteerResponse =
+    suspend fun steer(
+        requestId: String,
+        clientMessageId: String,
+        text: String,
+        attachmentIds: List<String> = emptyList(),
+    ): SteerResponse =
         decode(
             post(
                 "/api/v1/requests/${enc(requestId)}/steer",
-                PikoJson.encodeToString(SubmitMessageRequest(clientMessageId, text)),
+                PikoJson.encodeToString(
+                    SubmitMessageRequest(
+                        clientMessageId = clientMessageId,
+                        text = text,
+                        attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+                    )
+                ),
             )
         )
+
+    /**
+     * Zero-copy binary streaming upload to POST /api/v1/uploads directly from Android
+     * ContentResolver input stream without buffering the full file in RAM.
+     */
+    suspend fun uploadFile(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        fileName: String,
+        mimeType: String? = null,
+        contentLength: Long = -1L,
+    ): UploadedAttachment = withContext(Dispatchers.IO) {
+        val safeMime = mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: "application/octet-stream"
+        val mediaType = safeMime.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val streamingBody = object : RequestBody() {
+            override fun contentType(): MediaType = mediaType
+            override fun contentLength(): Long = if (contentLength > 0L) contentLength else -1L
+            override fun writeTo(sink: BufferedSink) {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IOException("无法读取所选文件")
+                input.use { stream ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) sink.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+        val uploadClient = client.newBuilder()
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+        val encodedName = enc(fileName).replace("+", "%20")
+        val request = Request.Builder()
+            .url(url("/api/v1/uploads"))
+            .post(streamingBody)
+            .header("Accept", "application/json")
+            .header("X-File-Name", encodedName)
+            .build()
+        uploadClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw toApiException(response.code, body)
+            }
+            decode<UploadResponse>(body).upload
+        }
+    }
 
     suspend fun abort(requestId: String) {
         post("/api/v1/requests/${enc(requestId)}/abort")

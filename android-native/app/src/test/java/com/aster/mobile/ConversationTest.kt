@@ -98,4 +98,47 @@ class ConversationTest {
         assertTrue(steered.steer)
         assertEquals("steer:cm1", steered.requestId)
     }
+
+    @Test
+    fun `HTTP 202 arriving after SSE request running never downgrades to QUEUED`() {
+        val sending = OutgoingMessage("cm1", "hello", 10, status = OutgoingStatus.SENDING)
+        // Case A: SSE request.running already set activeRequestId=r1, activeStatus=running
+        val afterLate202 = Conversation.markSubmitted(sending, "r1", activeRequestId = "r1", activeStatus = "running")
+        assertEquals(OutgoingStatus.RUNNING, afterLate202.status)
+        assertEquals("r1", afterLate202.requestId)
+
+        // Case B: SSE request.running already promoted outgoing to RUNNING via clientMessageId
+        val running = Conversation.markRunning(sending, "r1")
+        assertEquals(OutgoingStatus.RUNNING, running.status)
+        val stillRunning = Conversation.markSubmitted(running, "r1")
+        assertEquals(OutgoingStatus.RUNNING, stillRunning.status)
+
+        // Case C: SSE request.done already landed before HTTP 202
+        val done = running.copy(status = OutgoingStatus.DONE)
+        assertEquals(OutgoingStatus.DONE, Conversation.markSubmitted(done, "r1").status)
+        assertEquals(OutgoingStatus.DONE, Conversation.markQueued(done, "r1").status)
+    }
+
+    @Test
+    fun `queued outgoing stays visible in chat when not present in visible queue panel`() {
+        val outgoing = OutgoingMessage("cm1", "missing race", 10, status = OutgoingStatus.QUEUED, requestId = "r1")
+        // Present in visible queue panel -> hidden from chat bubbles
+        val inPanel = Conversation.mergeHistory(
+            emptyList(),
+            listOf(outgoing),
+            emptyList(),
+            queued = listOf(QueuedRequest("r1", "cm1", "missing race", 10)),
+        )
+        assertTrue(inPanel.isEmpty())
+
+        // Worker already claimed it (queue panel empty) -> MUST remain visible in chat!
+        val claimedEmptyQueue = Conversation.mergeHistory(
+            emptyList(),
+            listOf(outgoing),
+            emptyList(),
+            queued = emptyList(),
+        )
+        assertEquals(1, claimedEmptyQueue.size)
+        assertEquals("missing race", claimedEmptyQueue[0].text)
+    }
 }

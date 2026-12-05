@@ -174,10 +174,19 @@ export async function listMessages(before?: string | null, limit = 30): Promise<
 export async function sendMessage(input: {
   clientMessageId: string;
   text: string;
+  attachmentIds?: string[];
 }): Promise<{ requestId: string; status: "queued" }> {
+  const body =
+    input.attachmentIds && input.attachmentIds.length > 0
+      ? {
+          clientMessageId: input.clientMessageId,
+          text: input.text,
+          attachmentIds: input.attachmentIds,
+        }
+      : { clientMessageId: input.clientMessageId, text: input.text };
   return unwrap<{ requestId: string; status: "queued" }>(
     api().POST("/api/v1/messages", {
-      body: input,
+      body: body as { clientMessageId: string; text: string },
       signal: timeout(20_000),
     }) as Promise<FetchResult<{ requestId: string; status: "queued" }>>,
   );
@@ -189,12 +198,20 @@ export async function sendMessage(input: {
  */
 export async function steerRequest(
   requestId: string,
-  input: { clientMessageId: string; text: string },
+  input: { clientMessageId: string; text: string; attachmentIds?: string[] },
 ): Promise<SteerResponse> {
+  const body =
+    input.attachmentIds && input.attachmentIds.length > 0
+      ? {
+          clientMessageId: input.clientMessageId,
+          text: input.text,
+          attachmentIds: input.attachmentIds,
+        }
+      : { clientMessageId: input.clientMessageId, text: input.text };
   return unwrap<SteerResponse>(
     api().POST("/api/v1/requests/{requestId}/steer", {
       params: { path: { requestId } },
-      body: input,
+      body: body as { clientMessageId: string; text: string },
       signal: timeout(20_000),
     }) as Promise<FetchResult<SteerResponse>>,
   );

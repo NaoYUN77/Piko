@@ -31,7 +31,7 @@ sealed interface ServerEvent {
 
     data class QueueChanged(val items: List<QueuedRequest>) : ServerEvent
     data class RequestQueued(val requestId: String, val clientMessageId: String) : ServerEvent
-    data class RequestRunning(val requestId: String) : ServerEvent
+    data class RequestRunning(val requestId: String, val clientMessageId: String? = null) : ServerEvent
     data class RequestDone(val requestId: String, val message: UiMessage, val usage: ModelUsage) : ServerEvent
     data class RequestFailed(val requestId: String, val code: String?, val message: String?) : ServerEvent
     data class RequestAborted(val requestId: String) : ServerEvent
@@ -79,7 +79,7 @@ object ServerEventParser {
 
     @Serializable private data class QueueChangedPayload(val items: List<QueuedRequest> = emptyList())
     @Serializable private data class QueuedPayload(val requestId: String = "", val clientMessageId: String = "")
-    @Serializable private data class RunningPayload(val requestId: String = "")
+    @Serializable private data class RunningPayload(val requestId: String = "", val clientMessageId: String? = null)
     @Serializable private data class DonePayload(
         val requestId: String = "",
         val message: UiMessage = UiMessage(),
@@ -160,7 +160,8 @@ object ServerEventParser {
         "request.queued" -> decode<QueuedPayload>(data)
             ?.let { ServerEvent.RequestQueued(it.requestId, it.clientMessageId) } ?: ServerEvent.Ignored(event)
         "request.running" -> decode<RunningPayload>(data)
-            ?.let { ServerEvent.RequestRunning(it.requestId) } ?: ServerEvent.Ignored(event)
+            ?.let { ServerEvent.RequestRunning(it.requestId, it.clientMessageId?.takeIf { id -> id.isNotBlank() }) }
+            ?: ServerEvent.Ignored(event)
         "request.done" -> decode<DonePayload>(data)
             ?.let { ServerEvent.RequestDone(it.requestId, it.message, it.model ?: fallbackUsage(it.message)) }
             ?: ServerEvent.Ignored(event)

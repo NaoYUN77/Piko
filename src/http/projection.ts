@@ -1,5 +1,6 @@
 import { contentText, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { AssistantEntry, ToolResultEntry, UserEntry, type EntryRecord } from "@earendil-works/pi-durable";
+import type { MessageAttachmentView } from "../messages.js";
 import { MODEL_INCOMPATIBLE_MESSAGE, MODEL_UNAVAILABLE_MESSAGE } from "../model-failover.js";
 
 export const WEB_HOST_MESSAGE_KIND = "web.host-message";
@@ -18,6 +19,7 @@ export type UiMessage = {
   readonly errorCode: string | null;
   readonly tool: { readonly name: string; readonly status: "done" | "failed" } | null;
   readonly hostSource?: HostMessageSource | null;
+  readonly attachments?: readonly MessageAttachmentView[];
 };
 
 export type HistoryPage = {
@@ -61,7 +63,8 @@ function projectUser(entry: EntryRecord): UiMessage | undefined {
   const message = (entry.model ?? [])[0];
   if (message === undefined || message.role !== "user") return undefined;
   const text = contentText(message.content).trim();
-  if (text === "") return undefined;
+  const hasImage = Array.isArray(message.content) && message.content.some((block) => block.type === "image");
+  if (text === "" && !hasImage) return undefined;
   return {
     id: String(entry.id),
     role: "user",

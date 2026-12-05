@@ -80,6 +80,10 @@ export function createDurableApprovalGateExtension(options: DurableApprovalGateO
           });
           if (!evaluation.sensitive) return undefined;
 
+          if (options.approvals.isCategoryAllowed(conversationId, evaluation.categoryKey)) {
+            return undefined;
+          }
+
           const unattendedReason = options.unattendedDenialReason?.(conversationId, evaluation);
           if (unattendedReason !== undefined) {
             return { block: unattendedReason };
@@ -96,10 +100,6 @@ export function createDurableApprovalGateExtension(options: DurableApprovalGateO
           if (state?.kind === "expired") {
             options.approvals.settleDurableByTask(Number(api.taskId), "expired", "Approval request timed out");
             return { block: "审批请求已超时，操作已自动拒绝" };
-          }
-
-          if (options.approvals.isCategoryAllowed(conversationId, evaluation.categoryKey)) {
-            return undefined;
           }
 
           const approvalId = await api.memo(

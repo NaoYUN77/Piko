@@ -235,11 +235,27 @@ export function useChatEvents(): void {
 
         case "request.queued": {
           const state = useChatStore.getState();
+          const local = state.outgoing.find(
+            (item) => item.clientMessageId === event.clientMessageId,
+          );
+          const alreadyAdvanced =
+            local?.status === "running" ||
+            local?.status === "done" ||
+            local?.status === "failed" ||
+            local?.status === "aborted";
+          const alreadyActiveRunning =
+            state.activeRequestId === event.requestId &&
+            state.activeStatus === "running";
+          const nextStatus = alreadyAdvanced
+            ? local.status
+            : alreadyActiveRunning
+              ? "running"
+              : "queued";
           state.updateOutgoing(event.clientMessageId, {
             requestId: event.requestId,
-            status: "queued",
+            status: nextStatus,
           });
-          if (!state.activeRequestId) {
+          if (!state.activeRequestId && nextStatus === "queued") {
             state.setActive(event.requestId, "queued", event.clientMessageId);
           }
           break;
@@ -250,13 +266,29 @@ export function useChatEvents(): void {
           state.setQueue(reduceQueue(state.queue, event));
           state.clearPromoting(event.requestId);
           const outgoing = state.outgoing.find(
-            (item) => item.requestId === event.requestId,
+            (item) =>
+              (event.clientMessageId !== undefined &&
+                item.clientMessageId === event.clientMessageId) ||
+              item.requestId === event.requestId,
           );
-          state.updateByRequestId(event.requestId, { status: "running" });
+          if (outgoing) {
+            const nextStatus =
+              outgoing.status === "done" ||
+              outgoing.status === "failed" ||
+              outgoing.status === "aborted"
+                ? outgoing.status
+                : "running";
+            state.updateOutgoing(outgoing.clientMessageId, {
+              requestId: event.requestId,
+              status: nextStatus,
+            });
+          } else {
+            state.updateByRequestId(event.requestId, { status: "running" });
+          }
           state.setActive(
             event.requestId,
             "running",
-            outgoing?.clientMessageId ?? null,
+            outgoing?.clientMessageId ?? event.clientMessageId ?? null,
           );
           break;
         }

@@ -3,8 +3,9 @@ import type { EventHub } from "./events.js";
 import type { LiveStreamSnapshot } from "./live-stream.js";
 import type { AgentGate } from "./agent-gate.js";
 import type { ModelSelectionService } from "../model-control.js";
-import type { TextRequest } from "../messages.js";
-import type { RequestModelInfo, WebRequestRow, WebRequestStatus, WebRequestStore } from "./store.js";
+import type { MessageAttachment, MessageAttachmentView, TextRequest } from "../messages.js";
+import { parseAttachmentsJson, type RequestModelInfo, type WebRequestRow, type WebRequestStatus, type WebRequestStore } from "./store.js";
+import type { UploadStore } from "./uploads.js";
 
 export type SteerSubmission = {
   status(): Promise<"queued" | "placed" | "done" | "unanswered">;
@@ -29,6 +30,7 @@ export type RequestWorkerOptions = {
   readonly agent: WebAgent;
   readonly hub: EventHub;
   readonly ownerId: string;
+  readonly uploads?: UploadStore;
   readonly gate?: AgentGate;
   readonly log?: (line: string) => void;
   readonly shutdownTimeoutMs?: number;
@@ -86,6 +88,7 @@ export class RequestWorker {
   private readonly agent: WebAgent;
   private readonly hub: EventHub;
   private readonly ownerId: string;
+  private readonly uploads: UploadStore | undefined;
   private readonly gate: AgentGate | undefined;
   private readonly log: (line: string) => void;
   private readonly shutdownTimeoutMs: number;
@@ -103,6 +106,7 @@ export class RequestWorker {
     this.agent = options.agent;
     this.hub = options.hub;
     this.ownerId = options.ownerId;
+    this.uploads = options.uploads;
     this.gate = options.gate;
     this.log = options.log ?? ((line) => console.error(line));
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 15_000;
@@ -179,7 +183,10 @@ export class RequestWorker {
     const settled = Promise.withResolvers<void>();
     const active: ActiveRun = { requestId: row.request_id, controller, done: settled.promise };
     this.running = active;
-    this.hub.broadcast("request.running", { requestId: row.request_id });
+    this.hub.broadcast("request.running", {
+      requestId: row.request_id,
+      clientMessageId: row.client_message_id,
+    });
     void this.execute(row, controller).finally(() => {
       if (this.running === active) this.running = undefined;
       settled.resolve();
@@ -190,14 +197,24 @@ export class RequestWorker {
     this.hub.broadcast("queue.changed", { items: this.store.listQueued() });
   }
 
+  private resolveAttachments(views: readonly MessageAttachmentView[]): MessageAttachment[] {
+    if (views.length === 0) return [];
+    return views.map((view) => {
+      const record = this.uploads?.get(view.id);
+      return record === undefined ? view : { ...view, diskPath: record.diskPath };
+    });
+  }
+
   private async execute(row: WebRequestRow, controller: AbortController): Promise<void> {
     const requested = this.agent.modelService.catalog().current;
+    const attachments = this.resolveAttachments(parseAttachmentsJson(row.attachments_json));
     try {
       const runReply = () => this.agent.reply({
         requestId: row.request_id,
         conversationId: "owner",
         senderId: this.ownerId,
         text: row.text,
+        ...(attachments.length > 0 ? { attachments } : {}),
       }, controller.signal);
       const text = this.gate === undefined ? await runReply() : await this.gate.run(runReply);
       if (!this.store.isRunning(row.request_id)) return;
@@ -276,6 +293,7 @@ export class RequestWorker {
     clientMessageId: string,
     text: string,
     queueRequestId?: string,
+    attachments?: readonly MessageAttachmentView[],
   ): Promise<{ ok: true; steerId: string } | { ok: false; reason: "no_active_request" | "not_active" }> {
     const active = this.running;
     if (active !== undefined && active.requestId !== requestId) return { ok: false, reason: "not_active" };
@@ -284,6 +302,7 @@ export class RequestWorker {
       return { ok: false, reason: "no_active_request" };
     }
     const steerId = `steer:${clientMessageId}`;
+    const resolvedAttachments = attachments === undefined ? [] : this.resolveAttachments(attachments);
     let result: Awaited<ReturnType<WebAgent["steer"]>>;
     try {
       result = await this.agent.steer({
@@ -291,6 +310,7 @@ export class RequestWorker {
         conversationId: "owner",
         senderId: this.ownerId,
         text,
+        ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
       });
     } catch (error) {
       if (errorCodeOf(error) === "NO_ACTIVE_REQUEST") return { ok: false, reason: "no_active_request" };
@@ -387,7 +407,14 @@ export class RequestWorker {
         if (!running.controller.signal.aborted && this.store.get(running.requestId)?.status === "running") {
           let steered: Awaited<ReturnType<RequestWorker["steer"]>>;
           try {
-            steered = await this.steer(running.requestId, row.client_message_id, row.text, requestId);
+            const rowAttachments = parseAttachmentsJson(row.attachments_json);
+            steered = await this.steer(
+              running.requestId,
+              row.client_message_id,
+              row.text,
+              requestId,
+              rowAttachments.length > 0 ? rowAttachments : undefined,
+            );
           } catch (error) {
             this.store.revertPromoted(requestId);
             this.broadcastQueue();
