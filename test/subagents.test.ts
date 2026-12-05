@@ -919,3 +919,44 @@ test("wait_subagent attaches incompleteWarning when any sub-agent fails or is ca
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("approvalWaitTimeoutMs exits ephemeral sub-agent cleanly with needs_approval for checkpointing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aster-subagents-approval-exit-"));
+  const workspace = join(dir, "workspace");
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "m1" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const approvals = new ApprovalService({ dbPath: ":memory:", defaultTimeoutMs: 10_000, log: () => {} });
+  const manager = new SubagentManager({
+    dataDir: dir,
+    workspace,
+    models,
+    defaultModel: { provider: "faux", modelId: "m1" },
+    approvals,
+    log: () => {},
+  });
+
+  try {
+    faux.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("bash", { command: "rm -rf /tmp/nonexistent-test-dir" }),
+      ], { stopReason: "toolUse" }),
+    ]);
+
+    const outcome = await manager.spawn({
+      task: "Run sensitive cleanup",
+      kind: "write",
+      mode: "wait",
+      approvalWaitTimeoutMs: 60,
+    });
+
+    assert.equal(outcome.mode, "wait");
+    assert.equal(outcome.result.status, "needs_approval");
+    assert.equal(outcome.result.pendingApproval?.toolName, "bash");
+    assert.equal(manager.listActive().length, 0);
+  } finally {
+    await manager.close();
+    approvals.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
