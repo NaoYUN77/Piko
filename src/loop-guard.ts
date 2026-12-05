@@ -13,7 +13,7 @@ export const LOOP_GUARD_WARNING_AT = 3;
 export const LOOP_GUARD_HALT_AT = 6;
 const SEEN_CALLS_LIMIT = 4096;
 
-export type LoopGuardHaltReason = "repeated_call" | "consecutive_errors";
+export type LoopGuardHaltReason = "repeated_call" | "consecutive_errors" | "empty_tool_search";
 
 export class AgentLoopDetectedError extends Error {
   readonly code = "AGENT_LOOP_DETECTED";
@@ -26,7 +26,9 @@ export class AgentLoopDetectedError extends Error {
     super(
       reason === "repeated_call"
         ? `Agent loop detected: tool "${tool}" was called ${count} times consecutively with identical arguments`
-        : `Agent loop detected: ${count} consecutive tool calls failed (last tool "${tool}")`,
+        : reason === "empty_tool_search"
+          ? `Agent loop detected: tool_search returned no matching tools ${count} times consecutively`
+          : `Agent loop detected: ${count} consecutive tool calls failed (last tool "${tool}")`,
     );
     this.name = "AgentLoopDetectedError";
   }
@@ -63,6 +65,7 @@ export function createLoopGuard(log: (line: string) => void = console.error): Lo
   let lastSignature: string | undefined;
   let identicalCount = 0;
   let errorCount = 0;
+  let emptyToolSearchCount = 0;
   let halt: AgentLoopDetectedError | undefined;
   let haltHandler: ((error: AgentLoopDetectedError) => void) | undefined;
   const seen = new Set<string>();
@@ -105,11 +108,28 @@ export function createLoopGuard(log: (line: string) => void = console.error): Lo
       identicalCount = 1;
     }
     errorCount = result.isError === true ? errorCount + 1 : 0;
+    const isEmptyToolSearch = call.name === "tool_search"
+      && result.isError !== true
+      && (result.output ?? []).some(
+        (item) => item.type === "text" && typeof item.text === "string" && item.text.includes("No matching tools found"),
+      );
+    emptyToolSearchCount = isEmptyToolSearch ? emptyToolSearchCount + 1 : 0;
 
     if (identicalCount >= LOOP_GUARD_HALT_AT) {
       if (halt === undefined) {
         halt = new AgentLoopDetectedError("repeated_call", call.name, identicalCount);
         audit("LOOP_GUARD_HALT", call, api, identicalCount, "repeated_call");
+        try {
+          haltHandler?.(halt);
+        } catch {
+        }
+      }
+      return undefined;
+    }
+    if (emptyToolSearchCount >= LOOP_GUARD_HALT_AT) {
+      if (halt === undefined) {
+        halt = new AgentLoopDetectedError("empty_tool_search", call.name, emptyToolSearchCount);
+        audit("LOOP_GUARD_HALT", call, api, emptyToolSearchCount, "empty_tool_search");
         try {
           haltHandler?.(halt);
         } catch {
@@ -127,6 +147,19 @@ export function createLoopGuard(log: (line: string) => void = console.error): Lo
         }
       }
       return undefined;
+    }
+    if (emptyToolSearchCount >= LOOP_GUARD_WARNING_AT) {
+      audit("LOOP_GUARD_WARNING", call, api, emptyToolSearchCount, "empty_tool_search");
+      return {
+        ...result,
+        output: [
+          ...(result.output ?? []),
+          {
+            type: "text",
+            text: `[Loop Guard Warning]: tool_search returned no matching tools ${emptyToolSearchCount} times consecutively. Stop calling tool_search and finish with the tools you already have, or report clearly that the needed tool is unavailable.`,
+          },
+        ],
+      };
     }
     if (identicalCount >= LOOP_GUARD_WARNING_AT) {
       audit("LOOP_GUARD_WARNING", call, api, identicalCount);
@@ -159,6 +192,7 @@ export function createLoopGuard(log: (line: string) => void = console.error): Lo
       lastSignature = undefined;
       identicalCount = 0;
       errorCount = 0;
+      emptyToolSearchCount = 0;
       halt = undefined;
     },
     takeHalt: () => halt,

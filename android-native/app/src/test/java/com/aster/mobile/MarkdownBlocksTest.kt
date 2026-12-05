@@ -67,4 +67,48 @@ class MarkdownBlocksTest {
         assertEquals("", code.language)
         assertEquals("partial code", code.code)
     }
+
+    @Test
+    fun `gfm pipe table and tight mixed blocks without blank lines parse cleanly`() {
+        val doc = """
+            ### Summary
+            Lead-in sentence
+            - First point
+            - Second point
+            | Metric | Value |
+            | --- | --- |
+            | Latency | 12ms |
+            | Errors | 0 |
+            ```ts
+            const ok = true;
+            ```
+        """.trimIndent()
+        val blocks = MarkdownBlocks.parse(doc)
+        assertEquals(5, blocks.size)
+        assertEquals(MarkdownBlocks.Block.Heading(3, "Summary"), blocks[0])
+        assertEquals(MarkdownBlocks.Block.Paragraph("Lead-in sentence"), blocks[1])
+        assertEquals(MarkdownBlocks.Block.Bullets(listOf("First point", "Second point")), blocks[2])
+        assertEquals(
+            MarkdownBlocks.Block.Table(
+                headers = listOf("Metric", "Value"),
+                rows = listOf(listOf("Latency", "12ms"), listOf("Errors", "0")),
+            ),
+            blocks[3],
+        )
+        assertEquals(MarkdownBlocks.Block.Code("ts", "const ok = true;"), blocks[4])
+    }
+
+    @Test
+    fun `ordered list interrupted by sub-bullets preserves explicit start numbers`() {
+        val doc = """
+            1. First
+               - detail 1
+            2. Second
+               - detail 2
+            3. Third
+        """.trimIndent()
+        val blocks = MarkdownBlocks.parse(doc)
+        val numbered = blocks.filterIsInstance<MarkdownBlocks.Block.Numbered>()
+        assertEquals(listOf(1, 2, 3), numbered.map { it.startIndex })
+    }
 }

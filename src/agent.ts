@@ -468,7 +468,7 @@ export async function openAgent(
   }
   const loopGuard = createLoopGuard(options.toolReviewLog ?? console.error);
   registry.install(loopGuard.extension);
-  if (config.deepseekWebApiKey !== undefined || config.exaApiKey !== undefined) {
+  {
     const webExtension = (await import("./web-tools.js")).createWebExtension({
       ...(config.deepseekWebApiKey === undefined ? {} : { deepseekApiKey: config.deepseekWebApiKey }),
       ...(config.exaApiKey === undefined ? {} : { exaApiKey: config.exaApiKey }),

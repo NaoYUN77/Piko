@@ -15,6 +15,7 @@ import {
   type ApprovalService,
 } from "../approvals/index.js";
 import type { EventHub } from "../http/events.js";
+import { createLoopGuard } from "../loop-guard.js";
 import type { UsageLedger } from "../usage/index.js";
 import { createToolRegistry, personalTools, toolIsReadOnly, type ToolAuthority } from "../tools.js";
 
@@ -991,8 +992,13 @@ export class SubagentManager {
           this.log(`Sub-agent run provider failed for ${id}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const loopGuard = createLoopGuard(this.log);
+      loopGuard.setHaltHandler((err) => {
+        controller.abort(err);
+      });
       const runExtensions = [
         ...extensions,
+        loopGuard.extension,
         ...contributions.flatMap((contribution) => contribution.extensions ?? []),
       ];
 
@@ -1106,6 +1112,19 @@ export class SubagentManager {
               : "",
             durationMs,
             error: `Sub-agent timed out after ${Math.round(durationMs / 1000)}s`,
+          });
+        }
+        const halted = loopGuard.takeHalt();
+        if (halted !== undefined) {
+          return this.recordFinished({
+            id,
+            status: "failed",
+            task,
+            summary: partial
+              ? `[Halted by loop guard after ${Math.round(durationMs / 1000)}s — partial output preserved]\n${partial}`
+              : "",
+            durationMs,
+            error: halted.message,
           });
         }
         if (controller.signal.aborted) {

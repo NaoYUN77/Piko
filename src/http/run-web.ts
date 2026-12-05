@@ -279,6 +279,16 @@ export async function runWebMode(
         toolName: event.toolName,
         summary: event.summary,
       }),
+      onFinished: (envelope) => {
+        const text = envelope.summary.trim();
+        if (text === "" || envelope.status === "cancelled" || envelope.status === "needs_approval") return;
+        const deliveryText = envelope.status === "failed"
+          ? `后台任务「${envelope.jobId}」执行失败：${text}`
+          : text;
+        void host?.send("routine", deliveryText, signal, `runtime:${envelope.runId}`).catch((error: unknown) => {
+          console.error(`Runtime finished delivery failed for ${envelope.runId}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      },
       worker: () => {
         const subagents = agent?.subagents;
         if (subagents === undefined) return undefined;
@@ -294,6 +304,7 @@ export async function runWebMode(
           const spawned = await subagents.spawn({
             task: parts.join("\n\n"),
             kind: "write",
+            unattended: true,
             ...(ctx.input.allowedTools === undefined ? {} : { tools: ctx.input.allowedTools }),
           }, ctx.signal);
           if (spawned.mode !== "wait") {

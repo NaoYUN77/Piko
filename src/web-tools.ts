@@ -1,6 +1,7 @@
 import { arr, bool, int, lit, nul, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { ExaSearchError, searchExa, type ExaSearchFailure, type ExaSearchOutput } from "./exa-search.js";
+import { stringEnum } from "./schema-helpers.js";
 import { fetchWeb, WebFetchError, type WebFetchFailure, type WebFetchOutput } from "./web-fetch.js";
 import { searchWeb, WebSearchError, type WebSearchFailure, type WebSearchOutput } from "./web-search.js";
 import type { GovernedTool } from "./tools.js";
@@ -111,7 +112,7 @@ const webSearchOutputSchema = union([
 const webFetchOutputSchema = union([
   obj({
     ok: lit(true),
-    provider: lit("deepseek"),
+    provider: stringEnum(["deepseek", "direct"]),
     url: str(),
     title: str(),
     content: str(),
@@ -274,9 +275,9 @@ export function createWebExtension(options: WebToolsOptions) {
   }), { governance: READ_GOVERNANCE }) satisfies GovernedTool;
 
   const tools: GovernedTool[] = [
-    ...(options.deepseekApiKey === undefined ? [] : [webSearch, webFetch]),
+    ...(options.deepseekApiKey === undefined ? [] : [webSearch]),
+    webFetch,
     ...(options.exaApiKey === undefined ? [] : [exaSearch]),
   ];
-  if (tools.length === 0) throw new Error("web-tools requires at least one provider credential");
   return defineExtension({ name: "web-tools", tools });
 }
