@@ -1,5 +1,6 @@
 package com.aster.mobile
 
+import com.aster.mobile.ui.computeTableColumnWidths
 import com.aster.mobile.ui.markdown.MarkdownBlocks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -110,5 +111,19 @@ class MarkdownBlocksTest {
         val blocks = MarkdownBlocks.parse(doc)
         val numbered = blocks.filterIsInstance<MarkdownBlocks.Block.Numbered>()
         assertEquals(listOf(1, 2, 3), numbered.map { it.startIndex })
+    }
+
+    @Test
+    fun `3-column table fits container width proportionally without clipping`() {
+        val widths = computeTableColumnWidths(
+            headers = listOf("维度", "Vercel 官方发布", "Hacker News 社区"),
+            rows = listOf(listOf("核心焦点", "云端沙箱、存储快照、代码模型", "Agent 失控风险、成本与开源工具")),
+            containerWidthDp = 380f,
+        )
+        assertEquals(3, widths.size)
+        assertEquals(380f, widths.sum(), 0.5f)
+        // Narrow first column takes less width than content-heavy columns 2 and 3
+        assertTrue(widths[0] < widths[1])
+        assertTrue(widths[0] < widths[2])
     }
 }

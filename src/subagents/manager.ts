@@ -49,7 +49,13 @@ const EXCLUDED_SUBAGENT_EXTENSIONS = new Set([
   "tool-search",
 ]);
 
-export type SubagentStatus = "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+export type SubagentStatus = "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "needs_approval";
+
+export type SubagentPendingApproval = {
+  readonly toolName: string;
+  readonly summary: string;
+  readonly argsPreview?: string;
+};
 
 export type SubagentSnapshot = {
   readonly id: string;
@@ -63,11 +69,12 @@ export type SubagentSnapshot = {
 
 export type SubagentResult = {
   readonly id: string;
-  readonly status: "completed" | "failed" | "cancelled";
+  readonly status: "completed" | "failed" | "cancelled" | "needs_approval";
   readonly task: string;
   readonly summary: string;
   readonly durationMs: number;
   readonly error?: string;
+  readonly pendingApproval?: SubagentPendingApproval;
 };
 
 export type SubagentWaitResult =
@@ -130,6 +137,14 @@ export type SubagentSpawnInput = {
   readonly timeoutMs?: number;
   readonly model?: { readonly provider: string; readonly modelId: string };
   readonly unattended?: boolean;
+  /**
+   * Optional bounded wait when hitting an interactive approval gate. If the
+   * owner does not respond within this window, the ephemeral sub-agent exits
+   * cleanly with status "needs_approval" and pendingApproval metadata so the
+   * caller (e.g. OneShotRunner) can persist a disk checkpoint and resume later
+   * in a fresh sub-agent instead of keeping a resident sub-agent alive.
+   */
+  readonly approvalWaitTimeoutMs?: number;
 };
 
 export type WaitSource = {
@@ -189,6 +204,7 @@ type PendingTicket = {
   readonly runCwd: string;
   readonly timeoutMs: number;
   readonly unattended: boolean;
+  readonly approvalWaitTimeoutMs?: number;
   readonly controller: AbortController;
   readonly model?: { readonly provider: string; readonly modelId: string };
   readonly resolve: (result: SubagentResult) => void;
@@ -647,6 +663,9 @@ export class SubagentManager {
       runCwd,
       timeoutMs,
       unattended,
+      ...(input.approvalWaitTimeoutMs !== undefined && Number.isFinite(input.approvalWaitTimeoutMs) && input.approvalWaitTimeoutMs > 0
+        ? { approvalWaitTimeoutMs: Math.trunc(input.approvalWaitTimeoutMs) }
+        : {}),
       controller,
       ...(input.model === undefined ? {} : { model: input.model }),
       resolve: resolveTicket,
@@ -708,6 +727,7 @@ export class SubagentManager {
       holdsWriteLock: ticket.kind === "write",
       timeoutMs: ticket.timeoutMs,
       unattended: ticket.unattended,
+      ...(ticket.approvalWaitTimeoutMs === undefined ? {} : { approvalWaitTimeoutMs: ticket.approvalWaitTimeoutMs }),
       controller: ticket.controller,
       kind: ticket.kind,
       ...(ticket.model === undefined ? {} : { model: ticket.model }),
@@ -965,17 +985,19 @@ export class SubagentManager {
     readonly holdsWriteLock: boolean;
     readonly timeoutMs: number;
     readonly unattended: boolean;
+    readonly approvalWaitTimeoutMs?: number;
     readonly controller: AbortController;
     readonly kind: SubagentKind;
     readonly model?: { readonly provider: string; readonly modelId: string };
   }): Promise<SubagentResult> {
-    const { id, task, systemPrompt, extensions, residentToolNames, runCwd, holdsWriteLock, timeoutMs, unattended, controller, kind, model } = params;
+    const { id, task, systemPrompt, extensions, residentToolNames, runCwd, holdsWriteLock, timeoutMs, unattended, approvalWaitTimeoutMs, controller, kind, model } = params;
     const effectiveModel = model ?? (typeof this.defaultModel === "function" ? this.defaultModel() : this.defaultModel);
     const startedAt = Date.now();
     const dbPath = join(this.subagentsDir, `${id}.sqlite`);
     let storage: Storage | undefined;
     let harness: Awaited<ReturnType<typeof Harness.open>> | undefined;
     let timedOut = false;
+    let exitedForApproval: SubagentPendingApproval | undefined;
 
     const pauseableTimeout = createPauseableTimeout(timeoutMs, this.waitSources, () => {
       timedOut = true;
@@ -1052,6 +1074,12 @@ export class SubagentManager {
               };
             }
             this.updateActiveState(id, { status: "waiting_approval", currentTool: tool });
+            const approvalTimeoutSignal = approvalWaitTimeoutMs !== undefined
+              ? AbortSignal.timeout(approvalWaitTimeoutMs)
+              : undefined;
+            const waitSignal = approvalTimeoutSignal === undefined
+              ? signal
+              : (signal === undefined ? approvalTimeoutSignal : AbortSignal.any([signal, approvalTimeoutSignal]));
             try {
               return await approvals.requestApproval({
                 runScopeId: id,
@@ -1059,7 +1087,25 @@ export class SubagentManager {
                 toolName: tool,
                 args,
                 evaluation,
-              }, signal);
+              }, waitSignal);
+            } catch (error) {
+              if (approvalTimeoutSignal?.aborted && !(signal?.aborted ?? false)) {
+                let argsPreview: string | undefined;
+                try {
+                  const serialized = JSON.stringify(args);
+                  if (serialized !== undefined) argsPreview = serialized.slice(0, 300);
+                } catch {
+                  argsPreview = undefined;
+                }
+                exitedForApproval = {
+                  toolName: tool,
+                  summary: evaluation.reason,
+                  ...(argsPreview === undefined ? {} : { argsPreview }),
+                };
+                controller.abort(Object.assign(new Error("Approval wait timed out; checkpointing run"), { name: "AbortError" }));
+                return { allowed: false, reason: "Approval wait timed out; saving checkpoint for later resume." };
+              }
+              throw error;
             } finally {
               this.updateActiveState(id, { status: "running" });
             }
@@ -1112,6 +1158,16 @@ export class SubagentManager {
               : "",
             durationMs,
             error: `Sub-agent timed out after ${Math.round(durationMs / 1000)}s`,
+          });
+        }
+        if (exitedForApproval !== undefined) {
+          return this.recordFinished({
+            id,
+            status: "needs_approval",
+            task,
+            summary: partial || `Paused awaiting approval for ${exitedForApproval.toolName}: ${exitedForApproval.summary}`,
+            durationMs,
+            pendingApproval: exitedForApproval,
           });
         }
         const halted = loopGuard.takeHalt();

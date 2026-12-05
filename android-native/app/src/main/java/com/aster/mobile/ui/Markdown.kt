@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -356,56 +357,127 @@ fun MarkdownBlockView(block: MarkdownBlocks.Block) {
     }
 }
 
+/** Visual length estimate for proportional table column sizing (CJK chars count as 2). */
+internal fun visualCharUnits(text: String): Float {
+    var total = 0f
+    for (ch in text.trim()) {
+        total += if (ch.code > 0x2E7F) 2f else 1f
+    }
+    return total
+}
+
+/**
+ * Pure-JVM column width allocator for Markdown tables:
+ * - For <= 3 columns, distributes [containerWidthDp] proportionally by content length
+ *   (with a readable floor) so the entire table fits inside mobile viewports with zero clipping.
+ * - For 4+ columns, assigns readable minimum widths and lets the container scroll horizontally.
+ */
+internal fun computeTableColumnWidths(
+    headers: List<String>,
+    rows: List<List<String>>,
+    containerWidthDp: Float,
+): List<Float> {
+    val colCount = headers.size.coerceAtLeast(1)
+    val safeContainer = containerWidthDp.coerceAtLeast(240f)
+    val rawWeights = (0 until colCount).map { col ->
+        val headerUnits = visualCharUnits(headers.getOrElse(col) { "" })
+        val maxRowUnits = rows.maxOfOrNull { row -> visualCharUnits(row.getOrElse(col) { "" }) } ?: 0f
+        maxOf(headerUnits, maxRowUnits).coerceIn(6f, 28f)
+    }
+
+    if (colCount <= 3) {
+        val minCol = if (colCount == 3) 76f else 100f
+        val extraPool = (safeContainer - minCol * colCount).coerceAtLeast(0f)
+        val weightSum = rawWeights.sum().coerceAtLeast(1f)
+        return rawWeights.map { w -> minCol + extraPool * (w / weightSum) }
+    }
+
+    val minWidths = rawWeights.map { w -> if (w <= 10f) 92f else 136f }
+    val minSum = minWidths.sum()
+    if (minSum >= safeContainer) return minWidths
+    val scale = safeContainer / minSum
+    return minWidths.map { it * scale }
+}
+
 @Composable
 private fun TableBlockView(headers: List<String>, rows: List<List<String>>) {
-    val colCount = headers.size.coerceAtLeast(1)
-    val colWidth = if (colCount <= 2) 156.dp else 132.dp
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, Piko.border, RoundedCornerShape(12.dp))
-            .background(Piko.card)
-            .horizontalScroll(rememberScrollState()),
-    ) {
-        Column {
-            // Header row
-            Row(Modifier.background(Piko.inset)) {
-                headers.forEachIndexed { idx, header ->
-                    Box(
-                        Modifier
-                            .width(colWidth)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Text(
-                            inlineMarkdown(header, codeBg = InlineCodeDarkBg, codeColor = Piko.foreground, linkColor = Piko.link),
-                            color = Piko.foreground,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    if (idx < headers.lastIndex) {
-                        Box(Modifier.width(0.5.dp).height(1.dp))
-                    }
-                }
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Piko.border))
-            // Data rows
-            rows.forEachIndexed { rowIdx, cells ->
-                Row {
-                    cells.forEach { cell ->
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val dividerAllowance = 0.5f * (headers.size - 1).coerceAtLeast(0)
+        val innerPoolDp = (maxWidth.value - 2f - dividerAllowance).coerceAtLeast(240f)
+        val colWidths = remember(headers, rows, innerPoolDp) {
+            computeTableColumnWidths(headers, rows, innerPoolDp)
+        }
+        val totalWidth = (colWidths.sum() + dividerAllowance).dp
+        val needsScroll = colWidths.sum() + dividerAllowance > maxWidth.value - 1f
+        val scrollModifier = if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, Piko.border, RoundedCornerShape(12.dp))
+                .background(Piko.card)
+                .then(scrollModifier),
+        ) {
+            Column(Modifier.width(totalWidth)) {
+                // Header row with full-width inset shading
+                Row(
+                    Modifier
+                        .width(totalWidth)
+                        .height(IntrinsicSize.Min)
+                        .background(Piko.inset),
+                ) {
+                    headers.forEachIndexed { idx, header ->
                         Box(
                             Modifier
-                                .width(colWidth)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .width(colWidths[idx].dp)
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                         ) {
-                            MarkdownText(cell, fontSize = 13)
+                            Text(
+                                inlineMarkdown(header, codeBg = InlineCodeDarkBg, codeColor = Piko.foreground, linkColor = Piko.link),
+                                color = Piko.foreground,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (idx < headers.lastIndex) {
+                            Box(
+                                Modifier
+                                    .width(0.5.dp)
+                                    .fillMaxHeight()
+                                    .background(Piko.hairline),
+                            )
                         }
                     }
                 }
-                if (rowIdx < rows.lastIndex) {
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(Piko.hairline))
+                Box(Modifier.width(totalWidth).height(1.dp).background(Piko.border))
+
+                // Data rows with explicit full-width dividers
+                rows.forEachIndexed { rowIdx, cells ->
+                    Row(Modifier.width(totalWidth).height(IntrinsicSize.Min)) {
+                        headers.indices.forEach { idx ->
+                            val cell = cells.getOrElse(idx) { "" }
+                            Box(
+                                Modifier
+                                    .width(colWidths[idx].dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                MarkdownText(cell, fontSize = 13)
+                            }
+                            if (idx < headers.lastIndex) {
+                                Box(
+                                    Modifier
+                                        .width(0.5.dp)
+                                        .fillMaxHeight()
+                                        .background(Piko.hairline.copy(alpha = 0.7f)),
+                                )
+                            }
+                        }
+                    }
+                    if (rowIdx < rows.lastIndex) {
+                        Box(Modifier.width(totalWidth).height(0.5.dp).background(Piko.hairline))
+                    }
                 }
             }
         }

@@ -35,7 +35,8 @@ import { createWebServer } from "./server.js";
 import { WebRequestStore } from "./store.js";
 import { RequestWorker } from "./worker.js";
 import type { ModelUsedEvent } from "../model-failover.js";
-import { MAIN_AGENT_SPILL_RUN_ID, openRuntimeHost, type RuntimeHost } from "../runtime/index.js";
+import { addLocalDays, localParts, zonedInstant } from "../routines/time.js";
+import { openRuntimeHost, MAIN_AGENT_SPILL_RUN_ID, type RuntimeHost } from "../runtime/index.js";
 import type { OneShotWorker } from "../runtime/oneshot/index.js";
 import type { ToolOutputSpill } from "../tools.js";
 
@@ -273,12 +274,38 @@ export async function runWebMode(
         source: event.source,
         action: decision.action,
       }),
-      onNeedsApproval: (event) => hub.broadcast("runtime.approval", {
-        approvalId: event.approvalId,
-        runId: event.runId,
-        toolName: event.toolName,
-        summary: event.summary,
-      }),
+      onNeedsApproval: (event) => {
+        hub.broadcast("runtime.approval", {
+          approvalId: event.approvalId,
+          runId: event.runId,
+          toolName: event.toolName,
+          summary: event.summary,
+        });
+        const tz = config.memory.timezone || "Asia/Shanghai";
+        let nextDayIso: string | undefined;
+        if (reminders !== undefined) {
+          try {
+            const tomorrow = addLocalDays(localParts(new Date(), tz), 1);
+            const due = zonedInstant({ ...tomorrow, hour: 9, minute: 0 }, tz);
+            nextDayIso = due.toISOString();
+            reminders.create({
+              chatId: ownerId,
+              ownerId,
+              content: `待审批任务提醒（${event.jobId} / ${event.toolName}，approvalId=${event.approvalId}）：${event.summary}。状态已保存到磁盘，回复“批准 ${event.approvalId}”即可启动新子代理继续执行。`,
+              triggerAt: nextDayIso,
+              timezone: tz,
+              idempotencyKey: `runtime-approval:${event.approvalId}`,
+            });
+          } catch (error) {
+            console.error(`Failed to schedule next-day approval reminder for ${event.approvalId}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        const notice = `后台任务「${event.jobId}」等待审批已超时（工具：${event.toolName}，原因：${event.summary}），当前状态已落盘（${event.approvalId}），子代理已安全退出。`
+          + (nextDayIso ? "已预约明天 09:00 再次提醒；随时回复或批准即可拉起新子代理继续完成。" : "随时回复或批准即可拉起新子代理继续完成。");
+        void host?.send("routine", notice, signal, `runtime:approval:${event.approvalId}`).catch((error: unknown) => {
+          console.error(`Runtime approval notice delivery failed for ${event.approvalId}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      },
       onFinished: (envelope) => {
         const text = envelope.summary.trim();
         if (text === "" || envelope.status === "cancelled" || envelope.status === "needs_approval") return;
@@ -292,6 +319,10 @@ export async function runWebMode(
       worker: () => {
         const subagents = agent?.subagents;
         if (subagents === undefined) return undefined;
+        const rawApprovalWait = Number(process.env.ASTER_ONESHOT_APPROVAL_TIMEOUT_MS ?? "120000");
+        const approvalWaitTimeoutMs = Number.isFinite(rawApprovalWait) && rawApprovalWait > 0
+          ? Math.trunc(rawApprovalWait)
+          : 120_000;
         const workerImpl: OneShotWorker = async (ctx) => {
           const parts = [ctx.input.objective];
           if (ctx.input.compactSummary !== undefined) parts.push(`Context: ${ctx.input.compactSummary}`);
@@ -304,13 +335,22 @@ export async function runWebMode(
           const spawned = await subagents.spawn({
             task: parts.join("\n\n"),
             kind: "write",
-            unattended: true,
+            approvalWaitTimeoutMs,
             ...(ctx.input.allowedTools === undefined ? {} : { tools: ctx.input.allowedTools }),
           }, ctx.signal);
           if (spawned.mode !== "wait") {
             return { status: "failed" as const, summary: "worker spawn did not produce a result" };
           }
           const result = spawned.result;
+          if (result.status === "needs_approval" && result.pendingApproval !== undefined) {
+            return {
+              approval: {
+                toolName: result.pendingApproval.toolName,
+                summary: result.pendingApproval.summary,
+                ...(result.pendingApproval.argsPreview === undefined ? {} : { argsPreview: result.pendingApproval.argsPreview }),
+              },
+            };
+          }
           if (result.status === "completed") {
             return { status: "succeeded" as const, summary: result.summary, metrics: { durationMs: result.durationMs } };
           }
