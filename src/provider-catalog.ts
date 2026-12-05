@@ -226,8 +226,13 @@ function perMillion(value: unknown): number | undefined {
 }
 
 function modalities(value: unknown): ModelModality[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const allowed = value.filter((entry): entry is ModelModality => typeof entry === "string" && MODALITIES.includes(entry));
+  const list = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.input)
+      ? value.input
+      : undefined;
+  if (list === undefined) return undefined;
+  const allowed = list.filter((entry): entry is ModelModality => typeof entry === "string" && MODALITIES.includes(entry));
   return allowed.length === 0 ? undefined : [...new Set(allowed)];
 }
 

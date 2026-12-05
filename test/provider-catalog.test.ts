@@ -57,6 +57,15 @@ test("a fetched entry becomes the model metadata pi-ai needs, priced per million
   }]);
 });
 
+test("object-shaped modalities ({ input: ['text', 'image'] }) preserve image capability", () => {
+  const visionEntry = entry({
+    id: "commandcode/google/gemini-3.8-flash",
+    modalities: { input: ["text", "image"], output: ["text"] },
+  });
+  const result = mapCatalog(catalog([visionEntry]), declaration());
+  assert.deepEqual(result.models[0]!.input, ["text", "image"]);
+});
+
 test("the endpoint hints pick the protocol, in the declared preference order", () => {
   const messages = entry({ id: "claude", native_endpoints: ["/v1/messages", "/v1/chat/completions"] });
   assert.equal(mapCatalog(catalog([messages]), declaration()).models[0]!.api, "anthropic-messages");
