@@ -265,3 +265,42 @@ test("web extension FIFO semaphore queues concurrent requests, honors AbortSigna
   releaseTight();
   assert.equal((await active).isError, undefined);
 });
+
+test("direct HTTP fallback works without DeepSeek API key and rejects unsafe redirect targets", async () => {
+  const html = await fetchWeb({ url: "https://example.com/post" }, {
+    fetch: async () => new Response(
+      "<html><head><title>Hello &amp; World</title><style>body{}</style></head><body><h1>Hi</h1><p>Content here.</p><script>bad()</script></body></html>",
+      { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+    ),
+  });
+  assert.equal(html.provider, "direct");
+  assert.equal(html.title, "Hello & World");
+  assert.match(html.content, /Hi/);
+  assert.match(html.content, /Content here\./);
+  assert.doesNotMatch(html.content, /bad\(\)/);
+
+  const atom = await fetchWeb({ url: "https://example.com/atom" }, {
+    fetch: async () => new Response(
+      "<feed><title>Vercel News</title><entry><title>Release 1</title></entry></feed>",
+      { status: 200, headers: { "content-type": "application/atom+xml" } },
+    ),
+  });
+  assert.equal(atom.provider, "direct");
+  assert.equal(atom.title, "Vercel News");
+  assert.match(atom.content, /Release 1/);
+
+  await assert.rejects(
+    fetchWeb({ url: "https://example.com/redir" }, {
+      fetch: async () => new Response("", {
+        status: 302,
+        headers: { location: "http://127.0.0.1/secret" },
+      }),
+    }),
+    (error) => errorCode(error) === "INVALID_ARGUMENT",
+  );
+
+  // createWebExtension({}) exposes read-only web_fetch even when no external search keys are configured
+  const reg = createToolRegistry([createWebExtension({})], { authority: "restricted", log: () => {} });
+  assert.deepEqual(reg.records().map(({ name }) => name), ["web_fetch"]);
+  assert.equal(reg.lookup("web_fetch")?.authz, "read");
+});

@@ -1,22 +1,38 @@
 package com.aster.mobile.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +41,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -35,6 +52,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aster.mobile.ui.markdown.MarkdownBlocks
 import com.aster.mobile.ui.theme.Piko
+import kotlinx.coroutines.delay
+
+/** Always-dark code card palette (matches Grok/editor dark code blocks even on light theme). */
+private val CodeCardBg = Color(0xFF141418)
+private val CodeHeaderBg = Color(0xFF1C1C23)
+private val CodeBorder = Color(0xFF2A2A34)
+private val CodeFg = Color(0xFFEAEAEF)
+private val CodeMuted = Color(0xFF9A9AA6)
+private val CodeKeyword = Color(0xFFC4B5FD)
+private val CodeString = Color(0xFF86EFAC)
+private val CodeComment = Color(0xFF71717A)
+private val CodeNumber = Color(0xFFFCD34D)
+private val InlineCodeDarkBg = Color(0xFF202028)
+
+private val CODE_KEYWORDS = setOf(
+    "async", "await", "break", "case", "catch", "class", "const", "continue",
+    "data", "def", "default", "do", "elif", "else", "enum", "export", "extends",
+    "false", "finally", "for", "from", "fun", "function", "if", "implements",
+    "import", "in", "interface", "is", "let", "match", "new", "nil", "null",
+    "object", "override", "package", "private", "public", "readonly", "return",
+    "sealed", "static", "struct", "super", "switch", "this", "throw", "true",
+    "try", "type", "typeof", "undefined", "val", "var", "void", "when", "while",
+)
 
 /**
  * Pure-JVM: index just past a bare `http(s)://` URL that starts at [start].
@@ -44,16 +84,15 @@ import com.aster.mobile.ui.theme.Piko
 internal fun bareUrlEnd(text: String, start: Int): Int {
     var end = start
     while (end < text.length && !text[end].isWhitespace()) end++
-    // ASCII + common CJK closers — Chinese prose ends URLs with 。）》」 etc.
     while (end > start && text[end - 1] in ".,;:!?)]}>\"'）。，；：！？、）》」』】") end--
     return end
 }
 
-/** Inline markdown → AnnotatedString: **bold**, *italic* / _italic_, `code`, [text](url). */
+/** Inline markdown -> AnnotatedString: **bold**, *italic*, ~~strike~~, `code`, [text](url), bare URLs. */
 fun inlineMarkdown(
     text: String,
     linkTag: String = "url",
-    codeBg: Color = Color(0xFF111114),
+    codeBg: Color = InlineCodeDarkBg,
     codeColor: Color = Color(0xFFF4F4F5),
     linkColor: Color = Color(0xFF7EB8FF),
 ): AnnotatedString = buildAnnotatedString {
@@ -64,7 +103,16 @@ fun inlineMarkdown(
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(inlineMarkdown(text.substring(i + 2, end), linkTag, codeBg, codeColor, linkColor))
+                    }
+                    i = end + 2
+                } else { append(text[i]); i += 1 }
+            }
+            text.startsWith("~~", i) -> {
+                val end = text.indexOf("~~", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                         append(inlineMarkdown(text.substring(i + 2, end), linkTag, codeBg, codeColor, linkColor))
                     }
                     i = end + 2
@@ -76,9 +124,10 @@ fun inlineMarkdown(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
+                            fontSize = 13.5.sp,
                             background = codeBg,
                             color = codeColor,
-                        )
+                        ),
                     ) { append(" ${text.substring(i + 1, end)} ") }
                     i = end + 1
                 } else { append(text[i]); i += 1 }
@@ -92,7 +141,7 @@ fun inlineMarkdown(
                     if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
                         pushStringAnnotation(linkTag, url)
                         withStyle(
-                            SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                            SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
                         ) { append(label) }
                         pop()
                     } else {
@@ -107,7 +156,7 @@ fun inlineMarkdown(
                     val url = text.substring(i, end)
                     pushStringAnnotation(linkTag, url)
                     withStyle(
-                        SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                        SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
                     ) { append(url) }
                     pop()
                     i = end
@@ -116,7 +165,8 @@ fun inlineMarkdown(
             (text[i] == '*' || text[i] == '_') -> {
                 val marker = text[i]
                 val end = text.indexOf(marker, i + 1)
-                if (end > i + 1 && !text.startsWith("**", i)) {
+                val prevIsWord = i > 0 && text[i - 1].isLetterOrDigit()
+                if (end > i + 1 && !text.startsWith("**", i) && !(marker == '_' && prevIsWord)) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         append(inlineMarkdown(text.substring(i + 1, end), linkTag, codeBg, codeColor, linkColor))
                     }
@@ -128,19 +178,92 @@ fun inlineMarkdown(
     }
 }
 
-/** Clickable markdown text (links open via UriHandler). */
+/** Lightweight token tinting for fenced code blocks so keywords, strings, comments, and numbers pop cleanly. */
+internal fun highlightCode(code: String): AnnotatedString = buildAnnotatedString {
+    val lines = code.split('\n')
+    lines.forEachIndexed { lineIdx, line ->
+        var i = 0
+        val n = line.length
+        while (i < n) {
+            when {
+                // Line comments: // or #
+                line.startsWith("//", i) || (line[i] == '#' && (i == 0 || line[i - 1].isWhitespace())) -> {
+                    withStyle(SpanStyle(color = CodeComment, fontStyle = FontStyle.Italic)) {
+                        append(line.substring(i))
+                    }
+                    i = n
+                }
+                // Quoted strings: "...", '...', `...`
+                line[i] == '"' || line[i] == '\'' || line[i] == '`' -> {
+                    val quote = line[i]
+                    var end = i + 1
+                    while (end < n) {
+                        if (line[end] == '\\' && end + 1 < n) {
+                            end += 2
+                        } else if (line[end] == quote) {
+                            end += 1
+                            break
+                        } else {
+                            end += 1
+                        }
+                    }
+                    withStyle(SpanStyle(color = CodeString)) {
+                        append(line.substring(i, end))
+                    }
+                    i = end
+                }
+                // Numeric literals
+                line[i].isDigit() && (i == 0 || !line[i - 1].isLetterOrDigit() && line[i - 1] != '_') -> {
+                    var end = i + 1
+                    while (end < n && (line[end].isLetterOrDigit() || line[end] == '.' || line[end] == '_')) end++
+                    withStyle(SpanStyle(color = CodeNumber)) {
+                        append(line.substring(i, end))
+                    }
+                    i = end
+                }
+                // Identifiers / keywords
+                line[i].isLetter() || line[i] == '_' -> {
+                    var end = i + 1
+                    while (end < n && (line[end].isLetterOrDigit() || line[end] == '_')) end++
+                    val word = line.substring(i, end)
+                    if (word in CODE_KEYWORDS) {
+                        withStyle(SpanStyle(color = CodeKeyword, fontWeight = FontWeight.Medium)) {
+                            append(word)
+                        }
+                    } else {
+                        append(word)
+                    }
+                    i = end
+                }
+                else -> {
+                    append(line[i])
+                    i += 1
+                }
+            }
+        }
+        if (lineIdx < lines.lastIndex) append('\n')
+    }
+}
+
+/** Clickable markdown text (links open via UriHandler), Grok-inspired editorial cadence. */
 @Composable
-fun MarkdownText(text: String, fontSize: Int = 15, color: Color = Color.Unspecified, modifier: Modifier = Modifier) {
+fun MarkdownText(
+    text: String,
+    fontSize: Int = 15,
+    color: Color = Color.Unspecified,
+    modifier: Modifier = Modifier,
+) {
     val uriHandler = LocalUriHandler.current
-    val fg = if (color == Color.Unspecified) Piko.foreground else color
-    val annotated = inlineMarkdown(text, codeBg = Piko.codeBg, codeColor = Piko.foreground, linkColor = Piko.link)
+    val fg = if (color == Color.Unspecified) Piko.foreground.copy(alpha = 0.94f) else color
+    val inlineBg = if (Piko.stage == Color(0xFFFFFFFF)) Piko.chip else InlineCodeDarkBg
+    val annotated = inlineMarkdown(text, codeBg = inlineBg, codeColor = Piko.foreground, linkColor = Piko.link)
     ClickableText(
         text = annotated,
         modifier = modifier,
-        style = androidx.compose.ui.text.TextStyle(
+        style = TextStyle(
             color = fg,
             fontSize = fontSize.sp,
-            lineHeight = (fontSize + 6).sp,
+            lineHeight = (fontSize + 9).sp,
         ),
         onClick = { offset ->
             annotated.getStringAnnotations("url", offset, offset).firstOrNull()?.let {
@@ -153,88 +276,229 @@ fun MarkdownText(text: String, fontSize: Int = 15, color: Color = Color.Unspecif
 /** Render one parsed block (immutable — reused by streaming commit-frontier items). */
 @Composable
 fun MarkdownBlockView(block: MarkdownBlocks.Block) {
+    val inlineBg = if (Piko.stage == Color(0xFFFFFFFF)) Piko.chip else InlineCodeDarkBg
     when (block) {
-        is MarkdownBlocks.Block.Heading -> Text(
-            inlineMarkdown(block.text, codeBg = Piko.codeBg, codeColor = Piko.foreground, linkColor = Piko.link),
-            color = Piko.foreground,
-            fontSize = (22 - block.level * 1.5f).sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
-        is MarkdownBlocks.Block.Paragraph -> MarkdownText(block.text)
-        is MarkdownBlocks.Block.Quote -> Row {
-            androidx.compose.foundation.layout.Box(
-                Modifier.widthIn(min = 3.dp).background(Piko.border)
+        is MarkdownBlocks.Block.Heading -> {
+            val sizeSp = when (block.level) {
+                1 -> 20f
+                2 -> 18f
+                3 -> 16f
+                else -> 15f
+            }
+            Text(
+                inlineMarkdown(block.text, codeBg = inlineBg, codeColor = Piko.foreground, linkColor = Piko.link),
+                color = Piko.foreground,
+                fontSize = sizeSp.sp,
+                lineHeight = (sizeSp + 7f).sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
             )
-            MarkdownText(block.text, color = Piko.textMuted, modifier = Modifier.padding(start = 10.dp))
+        }
+        is MarkdownBlocks.Block.Paragraph -> MarkdownText(block.text)
+        is MarkdownBlocks.Block.Quote -> Row(
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(vertical = 2.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Piko.textMuted.copy(alpha = 0.55f)),
+            )
+            Spacer(Modifier.width(12.dp))
+            MarkdownText(
+                block.text,
+                color = Piko.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
         }
         is MarkdownBlocks.Block.Code -> CodeBlockView(block.language, block.code)
-        is MarkdownBlocks.Block.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        is MarkdownBlocks.Block.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             block.items.forEach { item ->
-                Row {
-                    Text("•", color = Piko.textMuted, modifier = Modifier.padding(end = 8.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        "•",
+                        color = Piko.textSecondary,
+                        fontSize = 15.sp,
+                        lineHeight = 24.sp,
+                        modifier = Modifier.padding(start = 2.dp, end = 10.dp),
+                    )
                     MarkdownText(item, modifier = Modifier.weight(1f))
                 }
             }
         }
-        is MarkdownBlocks.Block.Numbered -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        is MarkdownBlocks.Block.Numbered -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             block.items.forEachIndexed { idx, item ->
-                Row {
-                    Text("${idx + 1}.", color = Piko.textMuted, modifier = Modifier.padding(end = 8.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        "${block.startIndex + idx}.",
+                        color = Piko.textSecondary,
+                        fontSize = 14.sp,
+                        lineHeight = 24.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.widthIn(min = 24.dp).padding(end = 6.dp),
+                    )
                     MarkdownText(item, modifier = Modifier.weight(1f))
                 }
             }
         }
-        MarkdownBlocks.Block.Divider -> androidx.compose.foundation.layout.Box(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(Piko.border)
+        is MarkdownBlocks.Block.Table -> TableBlockView(block.headers, block.rows)
+        MarkdownBlocks.Block.Divider -> Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .height(1.dp)
+                .background(Piko.border.copy(alpha = 0.75f)),
         )
     }
 }
 
+@Composable
+private fun TableBlockView(headers: List<String>, rows: List<List<String>>) {
+    val colCount = headers.size.coerceAtLeast(1)
+    val colWidth = if (colCount <= 2) 156.dp else 132.dp
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, Piko.border, RoundedCornerShape(12.dp))
+            .background(Piko.card)
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Column {
+            // Header row
+            Row(Modifier.background(Piko.inset)) {
+                headers.forEachIndexed { idx, header ->
+                    Box(
+                        Modifier
+                            .width(colWidth)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            inlineMarkdown(header, codeBg = InlineCodeDarkBg, codeColor = Piko.foreground, linkColor = Piko.link),
+                            color = Piko.foreground,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (idx < headers.lastIndex) {
+                        Box(Modifier.width(0.5.dp).height(1.dp))
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Piko.border))
+            // Data rows
+            rows.forEachIndexed { rowIdx, cells ->
+                Row {
+                    cells.forEach { cell ->
+                        Box(
+                            Modifier
+                                .width(colWidth)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            MarkdownText(cell, fontSize = 13)
+                        }
+                    }
+                }
+                if (rowIdx < rows.lastIndex) {
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(Piko.hairline))
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun CodeBlockView(language: String, code: String) {
     val clipboard = LocalClipboardManager.current
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Piko.codeBg),
+    var copied by remember(code) { mutableStateOf(false) }
+    val highlighted = remember(code) { highlightCode(code) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CodeCardBg,
+        border = BorderStroke(1.dp, CodeBorder),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                language.ifBlank { "code" },
-                color = Piko.textMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
-                Icon(
-                    Icons.Outlined.ContentCopy,
-                    contentDescription = "复制代码",
-                    tint = Piko.textMuted,
-                    modifier = Modifier.widthIn(max = 16.dp),
+        Column(Modifier.fillMaxWidth()) {
+            // Distinct dark header bar: language label left + copy pill right
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(CodeHeaderBg)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    language.ifBlank { "code" }.lowercase(),
+                    color = CodeMuted,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF262630))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = if (copied) "已复制" else "复制代码",
+                        tint = if (copied) CodeString else CodeMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (copied) "已复制" else "复制",
+                        color = if (copied) CodeString else CodeFg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(CodeBorder))
+            // Horizontally scrollable dark code body
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    highlighted,
+                    color = CodeFg,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    lineHeight = 20.sp,
                 )
             }
         }
-        Text(
-            code,
-            color = Piko.foreground,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-        )
     }
 }
 
 /** Full-document renderer for final/history messages. */
 @Composable
 fun MarkdownView(text: String, modifier: Modifier = Modifier) {
-    val blocks = MarkdownBlocks.parse(text)
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val blocks = remember(text) { MarkdownBlocks.parse(text) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { MarkdownBlockView(it) }
         if (blocks.isEmpty()) MarkdownText(text)
     }

@@ -49,11 +49,11 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.ThumbDownOffAlt
-import androidx.compose.material.icons.outlined.ViewSidebar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +73,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -116,7 +115,6 @@ fun ChatScreen(
 ) {
     var showBrowserSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var showWorkbench by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.isImeVisible
@@ -142,6 +140,7 @@ fun ChatScreen(
 
     val grouped = remember(ui.messages) {
         Conversation.groupMessagesWithTrailingTools(ui.messages)
+            .filter { it.message.toolName == null }
     }
     // 助手回复 → 就近用户输入，供评测捕获的 userInput 快照。
     val promptByAssistantId = remember(ui.messages) {
@@ -167,16 +166,18 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Piko.stage)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                // While a handoff is pending the inline HandoffCard alone owns
+                // the browser surface — no duplicated strip + 交回 button on top.
+                val dockedBrowser = ui.browser?.takeIf {
+                    shouldShowDockedBrowserStrip(browserActive, pendingHandoff != null)
+                }
+                val showDockedStrip = dockedBrowser != null
                 Column(Modifier.fillMaxSize()) {
-                    // Room for the floating header capsule above the strip/list.
-                    Spacer(Modifier.height(50.dp))
-                    val browser = ui.browser
-                    // While a handoff is pending the inline HandoffCard alone owns
-                    // the browser surface — no duplicated strip + 交回 button on top.
-                    if (browser != null && shouldShowDockedBrowserStrip(browserActive, pendingHandoff != null)) {
+                    if (dockedBrowser != null) {
+                        Spacer(Modifier.height(52.dp))
                         BrowserDockedStrip(
                             vm = vm,
-                            status = browser,
+                            status = dockedBrowser,
                             pendingHandoff = pendingHandoff,
                             onExpand = { showBrowserSheet = true },
                         )
@@ -185,7 +186,12 @@ fun ChatScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = if (showDockedStrip) 10.dp else 56.dp,
+                                bottom = 10.dp,
+                            ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (ui.hasMore) {
@@ -216,7 +222,6 @@ fun ChatScreen(
                 ChatHeader(
                     ui = ui,
                     companionMode = companionMode,
-                    onOpenWorkbench = { showWorkbench = true },
                 )
             }
 
@@ -262,139 +267,53 @@ fun ChatScreen(
     if (showModelSheet) {
         ModelSheet(ui, onSelect = { vm.selectModel(it) }, onPrimary = { vm.selectPrimaryModel() }, onClose = { showModelSheet = false })
     }
-    if (showWorkbench) {
-        WorkbenchSheet(
-            vm = vm,
-            ui = ui,
-            onClose = { showWorkbench = false },
-            onOpenBrowser = {
-                showWorkbench = false
-                if (browserActive || pendingHandoff != null) showBrowserSheet = true
-            },
-        )
-    }
 }
 
 /* ============================ floating header ============================ */
 
 /**
- * Grok-style floating frosted capsule header (ChatHeader.tsx):
- * top-fade gradient + centered `[PikoLogo Piko ●]` capsule + right `工作台` pill.
- * No toolbar divider, no "在线" text — the dot carries the state.
+ * Transparent centered floating Piko capsule:
+ * no full-width backdrop and no right-side button so chat bubbles flow openly
+ * through the space on both sides of the capsule.
  */
 @Composable
 private fun ChatHeader(
     ui: PikoViewModel.UiState,
     companionMode: PikoLogoMode,
-    onOpenWorkbench: () -> Unit,
 ) {
     val sseOpen = ui.sseState == PikoSseClient.State.OPEN
-    val alertCount = ui.approvals.size + ui.pendingSecrets.size +
-        (if (ui.handoff?.status == "pending") 1 else 0)
-    // Live automations add to the badge so the pill reflects real activity.
-    val automationCount = (ui.automations?.watchers?.items?.count { it.status == "active" } ?: 0) +
-        (ui.automations?.routines?.items?.count { it.status == "active" } ?: 0) +
-        (ui.automations?.reminders?.items?.count { it.status == "pending" || it.status == "queued" } ?: 0)
-    val activeCount = ui.queue.size + (if (ui.live?.running == true) 1 else 0) + automationCount
-
-    val (dotColor, statusLabel) = when {
-        companionMode == PikoLogoMode.Approval -> Piko.attention to "待审批"
-        !sseOpen -> Piko.warning to "离线"
-        companionMode == PikoLogoMode.Busy -> Piko.online to "并行中"
-        companionMode == PikoLogoMode.Thinking -> Piko.online to "思考中"
-        else -> Piko.online to "在线"
+    val statusLabel = when {
+        companionMode == PikoLogoMode.Approval -> "待审批"
+        !sseOpen -> "离线"
+        companionMode == PikoLogoMode.Busy -> "并行中"
+        companionMode == PikoLogoMode.Thinking -> "思考中"
+        else -> "在线"
     }
 
-    Column(
+    Box(
         Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Piko.stage,
-                    0.58f to Piko.stage.copy(alpha = 0.86f),
-                    1f to Color.Transparent,
-                )
-            )
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f).widthIn(min = 0.dp))
-
-            // Center capsule: [PikoLogo  Piko  ●]
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Piko.card.copy(alpha = 0.9f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-                modifier = Modifier.semantics { contentDescription = "Piko · $statusLabel" },
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    PikoLogo(Modifier.size(22.dp), mode = companionMode)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Piko",
-                        color = Piko.foreground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    PulsingDot(color = dotColor, pulsing = companionMode != PikoLogoMode.Idle || !sseOpen)
-                }
-            }
-
-            // Right capsule: [ ◫ 工作台 N ● ]
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                WorkbenchPill(
-                    alertCount = alertCount,
-                    activeCount = activeCount,
-                    subagentCount = ui.subagents.size,
-                    onClick = onOpenWorkbench,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkbenchPill(
-    alertCount: Int,
-    activeCount: Int,
-    subagentCount: Int,
-    onClick: () -> Unit,
-) {
-    val badgeCount = alertCount + activeCount + subagentCount
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = Piko.card.copy(alpha = 0.9f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Piko.card.copy(alpha = 0.78f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border.copy(alpha = 0.75f)),
+            modifier = Modifier.semantics { contentDescription = "Piko · $statusLabel" },
         ) {
-            Icon(
-                Icons.Outlined.ViewSidebar,
-                contentDescription = null,
-                tint = Piko.textSecondary,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("工作台", color = Piko.foreground, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            if (badgeCount > 0) {
-                Spacer(Modifier.width(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                PikoLogo(Modifier.size(22.dp), mode = companionMode)
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    "$badgeCount",
-                    color = Piko.textSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    "Piko",
+                    color = Piko.foreground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-            if (alertCount > 0) {
-                Spacer(Modifier.width(6.dp))
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Piko.attention))
             }
         }
     }
@@ -438,11 +357,10 @@ private fun WelcomeHint(modifier: Modifier = Modifier) {
 private fun MessageRow(entry: Conversation.GroupedEntry, vm: PikoViewModel, promptText: String?) {
     val item = entry.message
     when {
-        // Standalone/orphan tool group → single collapsible capsule (PR #138).
-        item.toolName != null -> ToolCallGroupCapsule(entry.trailingTools)
+        item.toolName != null -> Unit
         item.role == "user" -> UserBubble(item, vm)
         item.role == "system" -> SystemCard(item)
-        else -> AssistantCard(item, entry.trailingTools, vm, promptText)
+        else -> AssistantCard(item, vm, promptText)
     }
 }
 
@@ -452,7 +370,6 @@ private fun UserBubble(item: ChatItem, vm: PikoViewModel) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = Piko.bubbleUser,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
             Text(
@@ -528,32 +445,23 @@ private fun SystemCard(item: ChatItem) {
         "watch" -> "监控动态" to Icons.Outlined.Notifications
         else -> "自动提醒" to Icons.Outlined.Notifications
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Piko.systemCard,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(999.dp),
+            color = Piko.card,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Piko.shell,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Icon(sourceIcon, null, tint = Piko.textSecondary, modifier = Modifier.size(12.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(sourceLabel, color = Piko.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                MarkdownView(item.text)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            ) {
+                Icon(sourceIcon, null, tint = Piko.textSecondary, modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(sourceLabel, color = Piko.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
+        Spacer(Modifier.height(10.dp))
+        MarkdownView(item.text)
         val time = Conversation.formatTime(item.createdAt)
         if (time.isNotEmpty()) {
             Text(
@@ -561,7 +469,7 @@ private fun SystemCard(item: ChatItem) {
                 color = Piko.textMuted,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }
@@ -570,7 +478,6 @@ private fun SystemCard(item: ChatItem) {
 @Composable
 private fun AssistantCard(
     item: ChatItem,
-    trailingTools: List<Conversation.ToolCallEntry>,
     vm: PikoViewModel,
     promptText: String?,
 ) {
@@ -579,54 +486,45 @@ private fun AssistantCard(
     var showBadSheet by remember { mutableStateOf(false) }
     val captureMessageId = Conversation.serverMessageId(item.id)
 
-    Column(Modifier.fillMaxWidth()) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Piko.systemCard,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (item.text.isNotBlank()) {
-                    MarkdownView(item.text)
-                } else {
-                    Text("（无文本内容）", color = Piko.textSecondary, fontSize = 13.sp)
-                }
-                if (item.status == "aborted") {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Piko.shell,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-                    ) {
-                        Text(
-                            "已停止",
-                            color = Piko.textMuted,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                if (item.status == "failed") {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Piko.destructive.copy(alpha = 0.1f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.destructive.copy(alpha = 0.3f)),
-                    ) {
-                        Text(
-                            "回复失败 ${item.errorCode ?: ""}".trim(),
-                            color = Piko.destructive,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+        if (item.text.isNotBlank()) {
+            MarkdownView(item.text)
+        } else {
+            Text("（无文本内容）", color = Piko.textSecondary, fontSize = 13.sp)
+        }
+        if (item.status == "aborted") {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Piko.card,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
+            ) {
+                Text(
+                    "已停止",
+                    color = Piko.textMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                )
+            }
+        }
+        if (item.status == "failed") {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Piko.destructive.copy(alpha = 0.1f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Piko.destructive.copy(alpha = 0.3f)),
+            ) {
+                Text(
+                    "回复失败 ${item.errorCode ?: ""}".trim(),
+                    color = Piko.destructive,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
 
-        // Meta line + tool capsule under the reply card (MessageItem footer).
-        Column(Modifier.padding(start = 4.dp, top = 6.dp)) {
+        // Meta line under the reply.
+        Column(Modifier.padding(top = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 item.modelLabel?.let {
                     Text(
@@ -682,10 +580,6 @@ private fun AssistantCard(
                             .padding(2.dp),
                     )
                 }
-            }
-            if (trailingTools.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                ToolCallGroupCapsule(trailingTools)
             }
         }
     }
@@ -780,129 +674,6 @@ private fun BadCaseSheet(
     }
 }
 
-/* ============================ tool capsules ============================ */
-
-/**
- * Collapsed-by-default aggregate capsule for durable tool calls — a 1:1 port of
- * `ToolCallGroupCapsule` (ToolRow.tsx). Single call → tool name; multiple →
- * `调用了 N 个工具`; failures flip the capsule to destructive styling.
- */
-@Composable
-private fun ToolCallGroupCapsule(
-    tools: List<Conversation.ToolCallEntry>,
-    defaultExpanded: Boolean = false,
-) {
-    if (tools.isEmpty()) return
-    var expanded by remember { mutableStateOf(defaultExpanded) }
-    val failedCount = tools.count { it.failed }
-    val allOk = failedCount == 0
-    val single = tools.singleOrNull()
-
-    val titleLabel = single?.name ?: "调用了 ${tools.size} 个工具"
-    val statusLabel = when {
-        single != null -> if (single.failed) "失败" else "完成"
-        allOk -> "全部完成"
-        else -> "$failedCount 项失败"
-    }
-    val chevron by animateFloatAsState(if (expanded) 180f else 0f, label = "chev")
-
-    Column {
-        Surface(
-            onClick = { expanded = !expanded },
-            shape = RoundedCornerShape(999.dp),
-            color = if (allOk) Piko.card.copy(alpha = 0.85f) else Piko.destructive.copy(alpha = 0.1f),
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                if (allOk) Piko.border else Piko.destructive.copy(alpha = 0.4f),
-            ),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Icon(Icons.Outlined.Build, null, tint = Piko.textMuted, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    titleLabel,
-                    color = if (allOk) Piko.textSecondary else Piko.destructive,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = if (single != null) FontFamily.Monospace else FontFamily.Default,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (single != null) Modifier.widthIn(max = 220.dp) else Modifier,
-                )
-                Text(" · ", color = Piko.border, fontSize = 11.sp)
-                Icon(
-                    if (allOk) Icons.Outlined.Check else Icons.Outlined.Close,
-                    null,
-                    tint = if (allOk) Piko.textMuted else Piko.destructive,
-                    modifier = Modifier.size(12.dp),
-                )
-                Text(
-                    statusLabel,
-                    color = if (allOk) Piko.textMuted else Piko.destructive,
-                    fontSize = 11.sp,
-                )
-                Icon(
-                    Icons.Outlined.ExpandMore,
-                    null,
-                    tint = Piko.textMuted,
-                    modifier = Modifier.size(12.dp).rotate(chevron),
-                )
-            }
-        }
-
-        AnimatedVisibility(expanded) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Piko.card.copy(alpha = 0.85f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            ) {
-                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tools.forEach { tool ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, Piko.hairline.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
-                                .background(Piko.stage.copy(alpha = 0.7f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Outlined.Build, null, tint = Piko.textMuted, modifier = Modifier.size(12.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                tool.name,
-                                color = Piko.textSecondary,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Text(" · ", color = Piko.border, fontSize = 11.sp)
-                            Icon(
-                                if (tool.failed) Icons.Outlined.Close else Icons.Outlined.Check,
-                                null,
-                                tint = if (tool.failed) Piko.destructive else Piko.textMuted,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                if (tool.failed) "失败" else "完成",
-                                color = if (tool.failed) Piko.destructive else Piko.textMuted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /* ============================ live stream ============================ */
 
 /**
@@ -928,112 +699,106 @@ private fun LiveStreamCard(live: LiveStreamSnapshot, activeModelLabel: String?) 
         else -> "同步中"
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Piko.systemCard,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (live.compacting) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+        if (live.compacting) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, Piko.hairline, RoundedCornerShape(12.dp))
+                    .background(Piko.inset)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                SpinnerDot()
+                Spacer(Modifier.width(8.dp))
+                Text("正在整理上下文，即将继续回复…", color = Piko.textSecondary, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (hasThinking || isActivelyThinking) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, Piko.hairline, RoundedCornerShape(12.dp))
+                    .background(Piko.inset)
+                    .clickable(enabled = hasThinking) { thinkingOpen = !thinkingOpen }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isActivelyThinking) {
+                        SpinnerDot()
+                    } else {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Piko.textMuted))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isActivelyThinking) "思考中" else "已思考",
+                        color = Piko.foreground,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (!thinkingOpen && thinkingPreview.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            thinkingPreview,
+                            color = Piko.textMuted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (hasThinking) {
+                        Icon(
+                            if (thinkingOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            null,
+                            tint = Piko.textMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                if (thinkingOpen && hasThinking) {
+                    Text(
+                        live.thinking,
+                        color = Piko.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, Piko.hairline, RoundedCornerShape(12.dp))
-                            .background(Piko.inset)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        SpinnerDot()
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在整理上下文，即将继续回复…", color = Piko.textSecondary, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.height(10.dp))
+                            .padding(top = 8.dp)
+                            .heightIn(max = 224.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
                 }
+            }
+            if (hasText) Spacer(Modifier.height(12.dp))
+        }
 
-                if (hasThinking || isActivelyThinking) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, Piko.hairline, RoundedCornerShape(12.dp))
-                            .background(Piko.inset)
-                            .clickable(enabled = hasThinking) { thinkingOpen = !thinkingOpen }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isActivelyThinking) {
-                                SpinnerDot()
-                            } else {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(Piko.textMuted))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (isActivelyThinking) "思考中" else "已思考",
-                                color = Piko.foreground,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (!thinkingOpen && thinkingPreview.isNotEmpty()) {
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    thinkingPreview,
-                                    color = Piko.textMuted,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                Spacer(Modifier.weight(1f))
-                            }
-                            if (hasThinking) {
-                                Icon(
-                                    if (thinkingOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                    null,
-                                    tint = Piko.textMuted,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                        if (thinkingOpen && hasThinking) {
-                            Text(
-                                live.thinking,
-                                color = Piko.textSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp)
-                                    .heightIn(max = 224.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            )
-                        }
-                    }
-                    if (hasText) Spacer(Modifier.height(12.dp))
-                }
-
-                if (hasText) {
-                    // Commit-frontier rendering: closed blocks parse once, tail streams raw.
-                    val frontier = remember(live.text) { MarkdownBlocks.splitFrontier(live.text) }
-                    frontier.committed.forEach { raw ->
-                        MarkdownBlockView(MarkdownBlocks.parseBlock(raw))
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (frontier.tail.isNotBlank()) {
-                        MarkdownText(frontier.tail)
-                    }
-                    if (live.running) {
-                        StreamCursor()
+        if (hasText) {
+            // Commit-frontier rendering: closed blocks parse once, tail streams raw.
+            val frontier = remember(live.text) { MarkdownBlocks.splitFrontier(live.text) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                frontier.committed.forEach { raw ->
+                    MarkdownBlocks.parseBlocks(raw).forEach { block ->
+                        MarkdownBlockView(block)
                     }
                 }
+                if (frontier.tail.isNotBlank()) {
+                    MarkdownText(frontier.tail)
+                }
+            }
+            if (live.running) {
+                StreamCursor()
             }
         }
 
-        // Meta line + single expandable live tool capsule under the card.
-        Column(Modifier.padding(start = 4.dp, top = 6.dp)) {
+        // Meta line + single expandable live tool capsule under the reply.
+        Column(Modifier.padding(top = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 modelLabel?.let {
                     Text(
@@ -1876,9 +1641,9 @@ private fun Composer(
     }
 }
 
-/* ============================ workbench sheet ============================ */
+/* ============================ workbench tab ============================ */
 
-/** Section header row inside the workbench sheet. */
+/** Section header row inside the workbench tab. */
 @Composable
 private fun WorkbenchSection(title: String, count: Int? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1891,158 +1656,235 @@ private fun WorkbenchSection(title: String, count: Int? = null) {
 }
 
 /**
- * 工作台 BottomSheet: live browser entry, pending approvals/secrets/handoff,
+ * 工作台 Tab: live browser entry, pending approvals/secrets/handoff,
  * subagents, queue, plus routines / watchers / reminders from /automations.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WorkbenchSheet(
+fun WorkbenchScreen(
     vm: PikoViewModel,
     ui: PikoViewModel.UiState,
-    onClose: () -> Unit,
-    onOpenBrowser: () -> Unit,
+    onBrowserFullScreenChange: (Boolean) -> Unit = {},
 ) {
+    var showBrowserSheet by remember { mutableStateOf(false) }
+    val browserActive = ui.browser?.let { it.running != false && it.connected } == true
+    val pendingHandoff = ui.handoff?.takeIf { it.status == "pending" }
+    val shouldStreamBrowser = browserActive || pendingHandoff != null
+    val browserOverlayVisible = showBrowserSheet && shouldStreamBrowser
+
     LaunchedEffect(Unit) { vm.refreshAutomations() }
+    LaunchedEffect(shouldStreamBrowser) {
+        if (shouldStreamBrowser) vm.browserStream.start() else vm.browserStream.stop()
+    }
+    LaunchedEffect(browserOverlayVisible) { onBrowserFullScreenChange(browserOverlayVisible) }
+    DisposableEffect(Unit) {
+        onDispose {
+            vm.browserStream.stop()
+            onBrowserFullScreenChange(false)
+        }
+    }
 
-    PikoBottomSheet(onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-        ) {
-            Text("工作台", color = Piko.foreground, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+    val onOpenBrowser: () -> Unit = {
+        if (shouldStreamBrowser) showBrowserSheet = true
+    }
 
-            var any = false
-
-            // Live browser quick entry.
-            val browser = ui.browser
-            if (browser != null && browser.connected && browser.running != false) {
-                any = true
+    Box(Modifier.fillMaxSize().background(Piko.stage)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Piko.stage)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("工作台", color = Piko.foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
                 Surface(
-                    onClick = onOpenBrowser,
-                    shape = RoundedCornerShape(16.dp),
-                    color = Piko.card,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { vm.refreshAutomations() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Piko.chip,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.chipBorder),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        PulsingDot(color = Piko.online, pulsing = true, size = 7.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("实时浏览器", color = Piko.foreground, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                browser.title.ifBlank { browser.url.ifBlank { "任务运行中" } },
-                                color = Piko.textMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text("展开", color = Piko.textSecondary, fontSize = 12.sp)
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = "刷新工作台",
+                            tint = Piko.textSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("刷新", color = Piko.textSecondary, fontSize = 11.5.sp)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Piko.hairline))
 
-            if (ui.approvals.isNotEmpty() || ui.pendingSecrets.isNotEmpty() ||
-                ui.handoff?.status == "pending"
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                WorkbenchSection("待处理")
-                Spacer(Modifier.height(6.dp))
-            }
-            ui.approvals.forEach { any = true; ApprovalCapsule(it, vm); Spacer(Modifier.height(8.dp)) }
-            ui.pendingSecrets.forEach { any = true; SecretCapsule(it, vm); Spacer(Modifier.height(8.dp)) }
-            ui.handoff?.takeIf { it.status == "pending" }?.let {
-                any = true
-                HandoffCard(it, vm, onExpandBrowser = onOpenBrowser)
-                Spacer(Modifier.height(8.dp))
-            }
+                var any = false
 
-            if (ui.subagents.isNotEmpty() || ui.queue.isNotEmpty()) {
-                any = true
-                WorkbenchSection("运行中", ui.subagents.size + ui.queue.size)
-                Spacer(Modifier.height(6.dp))
-            }
-            if (ui.subagents.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Piko.card,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
-                    modifier = Modifier.fillMaxWidth(),
+                // Live browser quick entry.
+                val browser = ui.browser
+                if (browser != null && browser.connected && browser.running != false) {
+                    any = true
+                    Surface(
+                        onClick = onOpenBrowser,
+                        shape = RoundedCornerShape(16.dp),
+                        color = Piko.card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PulsingDot(color = Piko.online, pulsing = true, size = 7.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("实时浏览器", color = Piko.foreground, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    browser.title.ifBlank { browser.url.ifBlank { "任务运行中" } },
+                                    color = Piko.textMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text("展开", color = Piko.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                if (ui.approvals.isNotEmpty() || ui.pendingSecrets.isNotEmpty() ||
+                    ui.handoff?.status == "pending"
                 ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text("子代理", color = Piko.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        ui.subagents.forEach { sub ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                PulsingDot(color = Piko.online, pulsing = true, size = 6.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        sub.task.ifBlank { sub.id },
-                                        color = Piko.foreground,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    sub.currentTool?.let {
-                                        Text(it, color = Piko.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    WorkbenchSection("待处理")
+                    Spacer(Modifier.height(6.dp))
+                }
+                ui.approvals.forEach { any = true; ApprovalCapsule(it, vm); Spacer(Modifier.height(8.dp)) }
+                ui.pendingSecrets.forEach { any = true; SecretCapsule(it, vm); Spacer(Modifier.height(8.dp)) }
+                ui.handoff?.takeIf { it.status == "pending" }?.let {
+                    any = true
+                    HandoffCard(it, vm, onExpandBrowser = onOpenBrowser)
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (ui.subagents.isNotEmpty() || ui.queue.isNotEmpty()) {
+                    any = true
+                    WorkbenchSection("运行中", ui.subagents.size + ui.queue.size)
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (ui.subagents.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Piko.card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text("子代理", color = Piko.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            ui.subagents.forEach { sub ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PulsingDot(color = Piko.online, pulsing = true, size = 6.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            sub.task.ifBlank { sub.id },
+                                            color = Piko.foreground,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        sub.currentTool?.let {
+                                            Text(it, color = Piko.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        }
                                     }
+                                    Text(sub.status, color = Piko.textMuted, fontSize = 11.sp)
                                 }
-                                Text(sub.status, color = Piko.textMuted, fontSize = 11.sp)
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
-            }
-            if (ui.queue.isNotEmpty()) {
-                QueuePanel(ui.queue, ui.promoting, running = ui.activeStatus == "running", vm)
-                Spacer(Modifier.height(8.dp))
-            }
+                if (ui.queue.isNotEmpty()) {
+                    QueuePanel(ui.queue, ui.promoting, running = ui.activeStatus == "running", vm)
+                    Spacer(Modifier.height(8.dp))
+                }
 
-            // Automations: routines / watchers / reminders.
-            val automations = ui.automations
-            if (automations != null) {
-                if (automations.routines.items.isNotEmpty()) {
-                    any = true
-                    WorkbenchSection("定时任务", automations.routines.items.size)
-                    Spacer(Modifier.height(6.dp))
-                    automations.routines.items.forEach { routine ->
-                        RoutineRow(routine, vm)
-                        Spacer(Modifier.height(8.dp))
+                // Automations: routines / watchers / reminders.
+                val automations = ui.automations
+                if (automations != null) {
+                    if (automations.routines.items.isNotEmpty()) {
+                        any = true
+                        WorkbenchSection("定时任务", automations.routines.items.size)
+                        Spacer(Modifier.height(6.dp))
+                        automations.routines.items.forEach { routine ->
+                            RoutineRow(routine, vm)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    if (automations.watchers.items.isNotEmpty()) {
+                        any = true
+                        WorkbenchSection("事件监控", automations.watchers.items.size)
+                        Spacer(Modifier.height(6.dp))
+                        automations.watchers.items.forEach { watcher ->
+                            WatcherRow(watcher, vm)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    if (automations.reminders.items.isNotEmpty()) {
+                        any = true
+                        WorkbenchSection("提醒", automations.reminders.items.size)
+                        Spacer(Modifier.height(6.dp))
+                        automations.reminders.items.forEach { reminder ->
+                            ReminderRow(reminder, vm)
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
-                if (automations.watchers.items.isNotEmpty()) {
-                    any = true
-                    WorkbenchSection("事件监控", automations.watchers.items.size)
-                    Spacer(Modifier.height(6.dp))
-                    automations.watchers.items.forEach { watcher ->
-                        WatcherRow(watcher, vm)
-                        Spacer(Modifier.height(8.dp))
+                if (!any) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Piko.card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("当前没有待处理事项", color = Piko.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text("审批、定时任务、监控与子代理都会集中在这里", color = Piko.textMuted, fontSize = 12.sp)
+                        }
                     }
                 }
-                if (automations.reminders.items.isNotEmpty()) {
-                    any = true
-                    WorkbenchSection("提醒", automations.reminders.items.size)
-                    Spacer(Modifier.height(6.dp))
-                    automations.reminders.items.forEach { reminder ->
-                        ReminderRow(reminder, vm)
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
+                Spacer(Modifier.height(16.dp))
             }
-            if (!any) {
-                Text("当前没有待处理事项", color = Piko.textMuted, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(24.dp))
+        }
+
+        if (browserOverlayVisible) {
+            BrowserWindowSheet(
+                vm = vm,
+                status = ui.browser ?: BrowserStatusSnapshot(
+                    connected = true,
+                    mode = "awaiting_human",
+                    url = pendingHandoff?.url.orEmpty(),
+                ),
+                pendingHandoff = pendingHandoff,
+                onClose = { showBrowserSheet = false },
+            )
         }
     }
 }
