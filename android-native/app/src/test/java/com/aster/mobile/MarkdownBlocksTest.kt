@@ -1,6 +1,8 @@
 package com.aster.mobile
 
+import com.aster.mobile.ui.INLINE_CODE_TAG
 import com.aster.mobile.ui.computeTableColumnWidths
+import com.aster.mobile.ui.inlineMarkdown
 import com.aster.mobile.ui.markdown.MarkdownBlocks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -125,5 +127,22 @@ class MarkdownBlocksTest {
         // Narrow first column takes less width than content-heavy columns 2 and 3
         assertTrue(widths[0] < widths[1])
         assertTrue(widths[0] < widths[2])
+    }
+
+    @Test
+    fun `inline code uses annotation tags instead of blocky SpanStyle backgrounds and handles escapes`() {
+        val annotated = inlineMarkdown("`tdd` skill 保存在 `/data/skills/tdd/SKILL.md`（通过 `skill_load` 调用）")
+        val codeSpans = annotated.getStringAnnotations(INLINE_CODE_TAG, 0, annotated.length)
+        assertEquals(3, codeSpans.size)
+        assertEquals(
+            listOf("tdd", "/data/skills/tdd/SKILL.md", "skill_load"),
+            codeSpans.map { annotated.text.substring(it.start, it.end).trim('\u2009', ' ') },
+        )
+        // Must NOT set SpanStyle.background (which paints full-line-height unrounded blocks)
+        assertTrue(annotated.spanStyles.all { it.item.background.value == 0UL || it.item.background == androidx.compose.ui.graphics.Color.Unspecified })
+
+        // Backslash escapes and multi-backtick code spans work cleanly
+        val escaped = inlineMarkdown("""\*literal\* and ``a `b` c`` and foo_bar_baz""")
+        assertEquals("*literal* and \u2009a `b` c\u2009 and foo_bar_baz", escaped.text)
     }
 }

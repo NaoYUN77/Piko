@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -37,11 +37,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -49,6 +56,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aster.mobile.ui.markdown.MarkdownBlocks
@@ -65,7 +73,11 @@ private val CodeKeyword = Color(0xFFC4B5FD)
 private val CodeString = Color(0xFF86EFAC)
 private val CodeComment = Color(0xFF71717A)
 private val CodeNumber = Color(0xFFFCD34D)
-private val InlineCodeDarkBg = Color(0xFF202028)
+private val InlineCodeDarkBg = Color(0xFF1D1D24)
+private val InlineCodeDarkBorder = Color(0xFF2E2E3A)
+private val InlineCodeDarkFg = Color(0xFFEAEAF0)
+internal const val INLINE_CODE_TAG = "inline_code"
+private const val ESCAPABLE_PUNCT = "\\`*_{}[]()#+-.!~|"
 
 private val CODE_KEYWORDS = setOf(
     "async", "await", "break", "case", "catch", "class", "const", "continue",
@@ -89,18 +101,23 @@ internal fun bareUrlEnd(text: String, start: Int): Int {
     return end
 }
 
-/** Inline markdown -> AnnotatedString: **bold**, *italic*, ~~strike~~, `code`, [text](url), bare URLs. */
+/** Inline markdown -> AnnotatedString: **bold**, *italic*, ~~strike~~, `code`, [text](url), bare URLs, escapes. */
 fun inlineMarkdown(
     text: String,
     linkTag: String = "url",
     codeBg: Color = InlineCodeDarkBg,
-    codeColor: Color = Color(0xFFF4F4F5),
+    codeColor: Color = InlineCodeDarkFg,
     linkColor: Color = Color(0xFF7EB8FF),
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val n = text.length
     while (i < n) {
         when {
+            // Backslash escape for Markdown punctuation (\*, \_, \`, \\, \[, etc.)
+            text[i] == '\\' && i + 1 < n && text[i + 1] in ESCAPABLE_PUNCT -> {
+                append(text[i + 1])
+                i += 2
+            }
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
@@ -119,19 +136,53 @@ fun inlineMarkdown(
                     i = end + 2
                 } else { append(text[i]); i += 1 }
             }
-            text.startsWith("`", i) -> {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
+            text[i] == '`' -> {
+                var ticks = 0
+                while (i + ticks < n && text[i + ticks] == '`') ticks++
+                val delim = "`".repeat(ticks)
+                var searchFrom = i + ticks
+                var close = -1
+                while (searchFrom < n) {
+                    val found = text.indexOf(delim, searchFrom)
+                    if (found < 0) break
+                    // Ensure exact delimiter length (not part of a longer run of backticks).
+                    val afterFound = found + ticks
+                    val prevIsTick = found > i + ticks && text[found - 1] == '`'
+                    val nextIsTick = afterFound < n && text[afterFound] == '`'
+                    if (!prevIsTick && !nextIsTick) {
+                        close = found
+                        break
+                    }
+                    searchFrom = found + 1
+                }
+                if (close > i + ticks) {
+                    var raw = text.substring(i + ticks, close)
+                    if (raw.length >= 2 && raw.startsWith(' ') && raw.endsWith(' ') && raw.any { it != ' ' }) {
+                        raw = raw.substring(1, raw.length - 1)
+                    }
+                    // Add subtle outer hair space when adjacent to non-whitespace so rounded pill never crowds text.
+                    val prevChar = if (i > 0) text[i - 1] else ' '
+                    if (length > 0 && !prevChar.isWhitespace() && prevChar !in "([（【「『") {
+                        append("\u200A")
+                    }
+                    pushStringAnnotation(INLINE_CODE_TAG, "1")
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.5.sp,
-                            background = codeBg,
+                            fontSize = 13.sp,
                             color = codeColor,
                         ),
-                    ) { append(" ${text.substring(i + 1, end)} ") }
-                    i = end + 1
-                } else { append(text[i]); i += 1 }
+                    ) { append("\u2009$raw\u2009") }
+                    pop()
+                    val nextIndex = close + ticks
+                    if (nextIndex < n && !text[nextIndex].isWhitespace() && text[nextIndex] !in ".,;:!?)]）。，；：！？、）】」』") {
+                        append("\u200A")
+                    }
+                    i = nextIndex
+                } else {
+                    append(delim)
+                    i += ticks
+                }
             }
             text.startsWith("[", i) -> {
                 val close = text.indexOf("](", i)
@@ -167,7 +218,8 @@ fun inlineMarkdown(
                 val marker = text[i]
                 val end = text.indexOf(marker, i + 1)
                 val prevIsWord = i > 0 && text[i - 1].isLetterOrDigit()
-                if (end > i + 1 && !text.startsWith("**", i) && !(marker == '_' && prevIsWord)) {
+                val nextIsWord = end >= 0 && end + 1 < n && text[end + 1].isLetterOrDigit()
+                if (end > i + 1 && !text.startsWith("**", i) && !(marker == '_' && (prevIsWord || nextIsWord))) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         append(inlineMarkdown(text.substring(i + 1, end), linkTag, codeBg, codeColor, linkColor))
                     }
@@ -246,52 +298,116 @@ internal fun highlightCode(code: String): AnnotatedString = buildAnnotatedString
     }
 }
 
-/** Clickable markdown text (links open via UriHandler), Grok-inspired editorial cadence. */
+/** Clickable markdown text with rounded, line-inset inline-code pills (never fuses across lines). */
 @Composable
 fun MarkdownText(
     text: String,
     fontSize: Int = 15,
     color: Color = Color.Unspecified,
     modifier: Modifier = Modifier,
+    fontWeight: FontWeight = FontWeight.Normal,
+    lineHeight: TextUnit = TextUnit.Unspecified,
 ) {
     val uriHandler = LocalUriHandler.current
     val fg = if (color == Color.Unspecified) Piko.foreground.copy(alpha = 0.94f) else color
-    val inlineBg = if (Piko.stage == Color(0xFFFFFFFF)) Piko.chip else InlineCodeDarkBg
-    val annotated = inlineMarkdown(text, codeBg = inlineBg, codeColor = Piko.foreground, linkColor = Piko.link)
-    ClickableText(
-        text = annotated,
-        modifier = modifier,
-        style = TextStyle(
-            color = fg,
-            fontSize = fontSize.sp,
-            lineHeight = (fontSize + 9).sp,
-        ),
-        onClick = { offset ->
+    val isLight = Piko.stage == Color(0xFFFFFFFF)
+    val inlineBg = if (isLight) Piko.chip else InlineCodeDarkBg
+    val inlineBorder = if (isLight) Piko.border.copy(alpha = 0.7f) else InlineCodeDarkBorder
+    val codeFg = if (isLight) Piko.foreground else InlineCodeDarkFg
+    val linkColor = Piko.link
+    val annotated = remember(text, inlineBg, codeFg, linkColor) {
+        inlineMarkdown(text, codeBg = inlineBg, codeColor = codeFg, linkColor = linkColor)
+    }
+    var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val resolvedLineHeight = if (lineHeight != TextUnit.Unspecified) lineHeight else (fontSize + 10).sp
+
+    val pillModifier = Modifier.drawBehind {
+        val layout = layoutResult ?: return@drawBehind
+        val codeRanges = annotated.getStringAnnotations(INLINE_CODE_TAG, 0, annotated.length)
+        if (codeRanges.isEmpty()) return@drawBehind
+        val corner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+        val stroke = Stroke(width = 0.75.dp.toPx())
+        val padH = 1.5.dp.toPx()
+        val minInsetV = 3.dp.toPx()
+        for (range in codeRanges) {
+            if (range.start >= range.end || range.start >= annotated.length) continue
+            val start = range.start.coerceIn(0, annotated.length - 1)
+            val end = range.end.coerceIn(start + 1, annotated.length)
+            val startLine = layout.getLineForOffset(start)
+            val endLine = layout.getLineForOffset(end - 1)
+            for (line in startLine..endLine) {
+                val segStart = maxOf(start, layout.getLineStart(line))
+                val segEnd = minOf(end, layout.getLineEnd(line, visibleEnd = true))
+                if (segStart >= segEnd) continue
+                val firstBox = layout.getBoundingBox(segStart)
+                val lastBox = layout.getBoundingBox(segEnd - 1)
+                val lineTop = layout.getLineTop(line)
+                val lineBottom = layout.getLineBottom(line)
+                val lineH = lineBottom - lineTop
+                val insetV = (lineH * 0.16f).coerceAtLeast(minInsetV)
+                val top = lineTop + insetV
+                val bottom = (lineBottom - insetV).coerceAtLeast(top + 2f)
+                val left = (minOf(firstBox.left, lastBox.left) - padH).coerceAtLeast(0f)
+                val right = (maxOf(firstBox.right, lastBox.right) + padH).coerceAtMost(size.width)
+                val pillWidth = (right - left).coerceAtLeast(2f)
+                val pillHeight = bottom - top
+                drawRoundRect(
+                    color = inlineBg,
+                    topLeft = Offset(left, top),
+                    size = Size(pillWidth, pillHeight),
+                    cornerRadius = corner,
+                )
+                drawRoundRect(
+                    color = inlineBorder,
+                    topLeft = Offset(left, top),
+                    size = Size(pillWidth, pillHeight),
+                    cornerRadius = corner,
+                    style = stroke,
+                )
+            }
+        }
+    }
+
+    val linkModifier = Modifier.pointerInput(annotated) {
+        detectTapGestures { pos ->
+            val layout = layoutResult ?: return@detectTapGestures
+            val offset = layout.getOffsetForPosition(pos)
             annotated.getStringAnnotations("url", offset, offset).firstOrNull()?.let {
                 runCatching { uriHandler.openUri(it.item) }
             }
-        },
+        }
+    }
+
+    Text(
+        text = annotated,
+        modifier = modifier.then(pillModifier).then(linkModifier),
+        style = TextStyle(
+            color = fg,
+            fontSize = fontSize.sp,
+            lineHeight = resolvedLineHeight,
+            fontWeight = fontWeight,
+        ),
+        onTextLayout = { layoutResult = it },
     )
 }
 
 /** Render one parsed block (immutable — reused by streaming commit-frontier items). */
 @Composable
 fun MarkdownBlockView(block: MarkdownBlocks.Block) {
-    val inlineBg = if (Piko.stage == Color(0xFFFFFFFF)) Piko.chip else InlineCodeDarkBg
     when (block) {
         is MarkdownBlocks.Block.Heading -> {
             val sizeSp = when (block.level) {
-                1 -> 20f
-                2 -> 18f
-                3 -> 16f
-                else -> 15f
+                1 -> 20
+                2 -> 18
+                3 -> 16
+                else -> 15
             }
-            Text(
-                inlineMarkdown(block.text, codeBg = inlineBg, codeColor = Piko.foreground, linkColor = Piko.link),
+            MarkdownText(
+                text = block.text,
+                fontSize = sizeSp,
                 color = Piko.foreground,
-                fontSize = sizeSp.sp,
-                lineHeight = (sizeSp + 7f).sp,
                 fontWeight = FontWeight.SemiBold,
+                lineHeight = (sizeSp + 8).sp,
                 modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
             )
         }
@@ -433,12 +549,12 @@ private fun TableBlockView(headers: List<String>, rows: List<List<String>>) {
                                 .width(colWidths[idx].dp)
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                         ) {
-                            Text(
-                                inlineMarkdown(header, codeBg = InlineCodeDarkBg, codeColor = Piko.foreground, linkColor = Piko.link),
+                            MarkdownText(
+                                text = header,
+                                fontSize = 13,
                                 color = Piko.foreground,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                lineHeight = 19.sp,
                             )
                         }
                         if (idx < headers.lastIndex) {
