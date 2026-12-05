@@ -2,6 +2,8 @@ package com.aster.mobile.state
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aster.mobile.AsterEasyTier
@@ -31,6 +33,7 @@ import com.aster.mobile.net.SecretInjectionRequestView
 import com.aster.mobile.net.ServerEvent
 import com.aster.mobile.net.SkillsListResponse
 import com.aster.mobile.net.UiMessage
+import com.aster.mobile.net.UploadedAttachment
 import com.aster.mobile.net.evalCaptureBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,6 +55,16 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What the CONNECTING UI should say: tunnel bring-up vs HTTP readiness probe. */
     enum class ConnectPhase { NONE, TUNNEL, PROBE }
+
+    data class PendingAttachment(
+        val localId: String,
+        val name: String,
+        val mimeType: String,
+        val isImage: Boolean,
+        val uploading: Boolean = true,
+        val uploaded: UploadedAttachment? = null,
+        val error: String? = null,
+    )
 
     data class UiState(
         val connection: ConnectionState = ConnectionState.UNPAIRED,
@@ -92,6 +105,7 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         val foregroundResumeEpoch: Int = 0,
         val soundEnabled: Boolean = true,
         val hapticsEnabled: Boolean = true,
+        val pendingAttachments: List<PendingAttachment> = emptyList(),
         val toast: String? = null,
     )
 
@@ -142,6 +156,9 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_BASE_URL = "baseUrl"
         private const val KEY_LAST_EVENT_ID = "lastEventId"
         private const val KEY_USER_DISABLED_KEEP_ALIVE = "userDisabledKeepAlive"
+        private const val MAX_ATTACHMENTS = 6
+        private const val MAX_IMAGE_BYTES = 12L * 1024L * 1024L
+        private const val MAX_FILE_BYTES = 25L * 1024L * 1024L
     }
 
     init {
@@ -400,7 +417,11 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         val client = PikoSseClient(
             baseUrlProvider = { _ui.value.baseUrl },
             cursorStore = cursorStore,
-            onEvent = { ev, id -> handleEvent(ev, id) },
+            onEvent = { ev, id ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    handleEvent(ev, id)
+                }
+            },
         )
         sse = client
         client.start(viewModelScope)
@@ -439,7 +460,20 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                         subagents = ev.activeSubagents ?: s.subagents,
                     )
                 }
+                val active = ev.activeRequest
+                if (active != null && active.requestId.isNotBlank()) {
+                    val target = active.clientMessageId?.let { outgoing[it] }
+                        ?: outgoing.values.find { it.requestId == active.requestId }
+                    if (target != null) {
+                        outgoing[target.clientMessageId] = if (active.status == "running") {
+                            Conversation.markRunning(target, active.requestId)
+                        } else {
+                            Conversation.markQueued(target, active.requestId, active.requestId, active.status)
+                        }
+                    }
+                }
                 ev.browser?.pendingHandoff?.let { h -> update { it.copy(handoff = h) } }
+                emitMessages()
             }
             is ServerEvent.QueueChanged -> {
                 val reconciled = Conversation.reconcileWithQueue(outgoing.values.toList(), ev.items)
@@ -448,27 +482,54 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                 update { it.copy(queue = ev.items, promoting = emptySet()) }
                 emitMessages()
             }
-            is ServerEvent.RequestQueued -> update { s ->
-                if (s.queue.any { it.requestId == ev.requestId }) s
-                else s.copy(queue = s.queue + QueuedRequest(ev.requestId, ev.clientMessageId, "", 0))
+            is ServerEvent.RequestQueued -> {
+                val uiNow = _ui.value
+                val own = outgoing[ev.clientMessageId]
+                if (own != null) {
+                    outgoing[ev.clientMessageId] = Conversation.markQueued(
+                        own,
+                        ev.requestId,
+                        uiNow.activeRequestId,
+                        uiNow.activeStatus,
+                    )
+                }
+                update { s ->
+                    val alreadyRunning = s.activeRequestId == ev.requestId && s.activeStatus == "running"
+                    if (alreadyRunning || s.queue.any { it.requestId == ev.requestId }) s
+                    else s.copy(
+                        queue = s.queue + QueuedRequest(
+                            ev.requestId,
+                            ev.clientMessageId,
+                            own?.text ?: "",
+                            own?.createdAt ?: 0L,
+                        ),
+                    )
+                }
+                emitMessages()
             }
             is ServerEvent.RequestRunning -> {
                 update { s ->
                     s.copy(
                         activeRequestId = ev.requestId,
                         activeStatus = "running",
-                        queue = s.queue.filterNot { it.requestId == ev.requestId },
+                        queue = s.queue.filterNot {
+                            it.requestId == ev.requestId ||
+                                (ev.clientMessageId != null && it.clientMessageId == ev.clientMessageId)
+                        },
                     )
                 }
-                markOutgoingRunning(ev.requestId)
+                markOutgoingRunning(ev.requestId, ev.clientMessageId)
             }
             is ServerEvent.RequestDone -> {
+                markOutgoingStatus(ev.requestId, ev.message.clientMessageId, OutgoingStatus.DONE)
                 update { it.copy(activeRequestId = null, activeStatus = null, live = null) }
                 mergeDoneMessage(ev.message)
                 refreshHistory()
             }
             is ServerEvent.RequestFailed -> {
+                markOutgoingStatus(ev.requestId, null, OutgoingStatus.FAILED, ev.code)
                 update { it.copy(activeRequestId = null, activeStatus = null, live = null) }
+                emitMessages()
                 refreshHistory()
             }
             is ServerEvent.RequestAborted -> {
@@ -564,10 +625,29 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         emitMessages()
     }
 
-    private fun markOutgoingRunning(requestId: String) {
-        val o = outgoing.values.find { it.requestId == requestId } ?: return
-        outgoing[o.clientMessageId] = o.copy(status = OutgoingStatus.RUNNING)
+    private fun markOutgoingRunning(requestId: String, clientMessageId: String? = null) {
+        val o = clientMessageId?.let { outgoing[it] }
+            ?: outgoing.values.find { it.requestId == requestId }
+        if (o != null) {
+            outgoing[o.clientMessageId] = Conversation.markRunning(o, requestId)
+        }
         emitMessages()
+    }
+
+    private fun markOutgoingStatus(
+        requestId: String,
+        clientMessageId: String?,
+        status: OutgoingStatus,
+        error: String? = null,
+    ) {
+        val o = clientMessageId?.let { outgoing[it] }
+            ?: outgoing.values.find { it.requestId == requestId }
+            ?: return
+        outgoing[o.clientMessageId] = o.copy(
+            requestId = o.requestId ?: requestId,
+            status = status,
+            error = error ?: o.error,
+        )
     }
 
     private fun removeOutgoingByRequestId(requestId: String) {
@@ -577,13 +657,13 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun emitMessages() {
-        val server = _ui.value.serverMessages
-        update {
-            it.copy(
+        update { s ->
+            s.copy(
                 messages = Conversation.mergeHistory(
-                    server,
+                    s.serverMessages,
                     outgoing.values.toList(),
                     remoteSteers.values.toList(),
+                    s.queue,
                 )
             )
         }
@@ -735,29 +815,148 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* ============================ attachments ============================ */
+
+    fun uploadAttachment(uri: Uri, nameOverride: String? = null, mimeOverride: String? = null) {
+        val client = api
+        if (client == null) {
+            toast("尚未连接服务器")
+            return
+        }
+        if (_ui.value.pendingAttachments.size >= MAX_ATTACHMENTS) {
+            toast("单条消息最多附加 $MAX_ATTACHMENTS 个文件")
+            return
+        }
+        val resolver = app.contentResolver
+        val resolvedMime = mimeOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { resolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        var queriedName: String? = null
+        var queriedSize: Long = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            queriedName = cursor.getString(nameIdx)
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            queriedSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+        }
+        val isImage = resolvedMime.equals("image/png", ignoreCase = true) ||
+            resolvedMime.equals("image/jpeg", ignoreCase = true) ||
+            resolvedMime.equals("image/jpg", ignoreCase = true) ||
+            resolvedMime.equals("image/webp", ignoreCase = true) ||
+            resolvedMime.equals("image/gif", ignoreCase = true)
+        val fallbackExt = when (resolvedMime.lowercase()) {
+            "image/png" -> ".png"
+            "image/jpeg", "image/jpg" -> ".jpg"
+            "image/webp" -> ".webp"
+            "image/gif" -> ".gif"
+            "application/pdf" -> ".pdf"
+            else -> ""
+        }
+        val resolvedName = nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: queriedName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: if (isImage) "image_${System.currentTimeMillis()}$fallbackExt" else "upload_${System.currentTimeMillis()}$fallbackExt"
+        val limit = if (isImage) MAX_IMAGE_BYTES else MAX_FILE_BYTES
+        if (queriedSize > limit) {
+            toast("文件超过 ${limit / (1024L * 1024L)} MB 上限")
+            return
+        }
+        val localId = UUID.randomUUID().toString()
+        val entry = PendingAttachment(
+            localId = localId,
+            name = resolvedName,
+            mimeType = resolvedMime,
+            isImage = isImage,
+            uploading = true,
+        )
+        update { s -> s.copy(pendingAttachments = s.pendingAttachments + entry) }
+        viewModelScope.launch {
+            try {
+                val uploaded = client.uploadFile(
+                    contentResolver = resolver,
+                    uri = uri,
+                    fileName = resolvedName,
+                    mimeType = resolvedMime,
+                    contentLength = queriedSize,
+                )
+                update { s ->
+                    s.copy(
+                        pendingAttachments = s.pendingAttachments.map { item ->
+                            if (item.localId == localId) {
+                                item.copy(
+                                    name = uploaded.name,
+                                    mimeType = uploaded.mimeType,
+                                    isImage = uploaded.kind == "image",
+                                    uploading = false,
+                                    uploaded = uploaded,
+                                    error = null,
+                                )
+                            } else item
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                val msg = (e as? ApiException)?.message ?: e.message ?: "上传失败"
+                update { s ->
+                    s.copy(pendingAttachments = s.pendingAttachments.filterNot { it.localId == localId })
+                }
+                toast("上传失败：$msg")
+            }
+        }
+    }
+
+    fun removePendingAttachment(localId: String) {
+        update { s ->
+            s.copy(pendingAttachments = s.pendingAttachments.filterNot { it.localId == localId })
+        }
+    }
+
     /* ============================ sending ============================ */
 
     /**
-     * Send text. `preferSteer` = the user explicitly chose 立即插入/插话 while a request
-     * is running; otherwise a running request means steer too (matching web composer),
-     * queued means plain enqueue.
+     * Send text and/or pending uploaded attachments.
      */
     fun send(text: String) {
         val t = text.trim()
-        if (t.isEmpty()) return
+        val s = _ui.value
+        if (s.pendingAttachments.any { it.uploading }) {
+            toast("附件上传中，请稍候")
+            return
+        }
+        val readyAttachments = s.pendingAttachments.mapNotNull { it.uploaded }
+        if (t.isEmpty() && readyAttachments.isEmpty()) return
         val client = api ?: return
+        if (readyAttachments.isNotEmpty()) {
+            update { it.copy(pendingAttachments = emptyList()) }
+        }
+        val attachmentIds = readyAttachments.map { it.id }
         val cmid = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val s = _ui.value
 
         val activeRequestId = s.activeRequestId
         if (Conversation.shouldSteer(s.activeRequestId, s.activeStatus) && activeRequestId != null) {
-            val o = OutgoingMessage(cmid, t, now, status = OutgoingStatus.SENDING, steer = true)
+            val o = OutgoingMessage(
+                clientMessageId = cmid,
+                text = t,
+                createdAt = now,
+                status = OutgoingStatus.SENDING,
+                steer = true,
+                attachments = readyAttachments,
+            )
             outgoing[cmid] = o
             emitMessages()
             viewModelScope.launch {
                 try {
-                    val resp = client.steer(activeRequestId, cmid, t)
+                    val resp = client.steer(activeRequestId, cmid, t, attachmentIds)
                     outgoing[cmid] = Conversation.markSteerAccepted(o, resp.steerId)
                 } catch (e: ApiException) {
                     if (Conversation.steerFallbackCodes(e.code)) {
@@ -773,7 +972,13 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val o = OutgoingMessage(cmid, t, now, status = OutgoingStatus.SENDING)
+        val o = OutgoingMessage(
+            clientMessageId = cmid,
+            text = t,
+            createdAt = now,
+            status = OutgoingStatus.SENDING,
+            attachments = readyAttachments,
+        )
         outgoing[cmid] = o
         emitMessages()
         viewModelScope.launch { fallbackSend(client, o) }
@@ -781,11 +986,23 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun fallbackSend(client: PikoApiClient, o: OutgoingMessage) {
         try {
-            val resp = client.sendMessage(o.clientMessageId, o.text)
-            outgoing[o.clientMessageId] = Conversation.markSubmitted(o, resp.requestId)
+            val resp = client.sendMessage(
+                clientMessageId = o.clientMessageId,
+                text = o.text,
+                attachmentIds = o.attachments.map { it.id },
+            )
+            val uiNow = _ui.value
+            val latest = outgoing[o.clientMessageId] ?: o
+            outgoing[o.clientMessageId] = Conversation.markSubmitted(
+                latest,
+                resp.requestId,
+                uiNow.activeRequestId,
+                uiNow.activeStatus,
+            )
         } catch (e: Exception) {
             val code = (e as? ApiException)?.code ?: "NETWORK_ERROR"
-            outgoing[o.clientMessageId] = o.copy(status = OutgoingStatus.FAILED, error = code)
+            val latest = outgoing[o.clientMessageId] ?: o
+            outgoing[o.clientMessageId] = latest.copy(status = OutgoingStatus.FAILED, error = code)
         }
         emitMessages()
     }

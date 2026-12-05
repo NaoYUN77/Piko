@@ -1,9 +1,9 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { contentText } from "@earendil-works/pi-ai";
+import { contentText, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { AgentDoc, AssistantEntry, ConversationIdle, Harness, ResetEntry, SessionFailed, ToolResultEntry, UserEntry, type Conversation, type ConversationId, type Cursor, type EntryId, type Extension, type Storage, type Submission, type SubmissionId } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, ConversationIdle, Harness, ResetEntry, SessionFailed, ToolResultEntry, UserEntry, type Conversation, type ConversationId, type Cursor, type EntryId, type Extension, type Storage, type Submission, type SubmissionId, type UserInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
@@ -17,7 +17,7 @@ import type { McpManager } from "./mcp-manager.js";
 import type { McpOAuthService } from "./mcp-oauth-service.js";
 import type { SkillIndex, SkillSummary } from "./skills.js";
 import type { McpFileConfig, McpServerConfig } from "./mcp-config.js";
-import type { TextRequest } from "./messages.js";
+import { formatAttachmentSize, type TextRequest } from "./messages.js";
 import { createLoopGuard } from "./loop-guard.js";
 import type { DreamingTurnInput, MemoryFs, MemoryIntegration } from "./memory/integration.js";
 type MemoryModule = typeof import("./memory/integration.js");
@@ -71,6 +71,42 @@ import { installMcpTools, orderedMcpExtensions } from "./tool-pins.js";
 const context = BACKGROUND_CONTEXT;
 const requestFailureCodes = new Set(["AGENT_TIMEOUT", "AGENT_UNANSWERED", "AGENT_TRUNCATED", "EMPTY_REPLY", "AGENT_LOOP_DETECTED", "MODEL_UNAVAILABLE", "MODEL_INCOMPATIBLE"]);
 const INTERRUPTED_TURN_ENTRY = "web.turn-discarded";
+
+export async function buildUserInput(request: Pick<TextRequest, "text" | "attachments">): Promise<UserInput> {
+  const attachments = request.attachments;
+  if (attachments === undefined || attachments.length === 0) {
+    return request.text;
+  }
+  const textParts: string[] = [];
+  if (request.text.trim() !== "") {
+    textParts.push(request.text);
+  }
+  const imageBlocks: ImageContent[] = [];
+  for (const attachment of attachments) {
+    if (attachment.kind === "image" && attachment.diskPath !== undefined) {
+      const bytes = await readFile(attachment.diskPath);
+      imageBlocks.push({
+        type: "image",
+        data: bytes.toString("base64"),
+        mimeType: attachment.mimeType,
+      });
+    } else {
+      textParts.push(
+        `[已上传文件: ${attachment.name} (${formatAttachmentSize(attachment.bytes)}), 路径: ${attachment.workspacePath}]`,
+      );
+    }
+  }
+  const combinedText = textParts.join("\n\n");
+  if (imageBlocks.length === 0) {
+    return combinedText;
+  }
+  const content: (TextContent | ImageContent)[] = [];
+  if (combinedText !== "") {
+    content.push({ type: "text", text: combinedText });
+  }
+  content.push(...imageBlocks);
+  return content;
+}
 
 async function discardInterruptedTurn(
   target: Conversation,
@@ -877,7 +913,8 @@ export async function openAgent(
       try {
         harness.resume();
         const prepared = memory ? await memory.prepareRequestIn(target, request, context) : undefined;
-        submission = await target.submit({ type: "input", content: request.text, requestId: request.requestId }, context);
+        const userContent = await buildUserInput(request);
+        submission = await target.submit({ type: "input", content: userContent, requestId: request.requestId }, context);
         let settled;
         try {
           settled = await submission.wait(withAbortSignal(waitSignal, context));
@@ -1129,7 +1166,7 @@ export async function openAgent(
           console.info(`Ignored non-owner request: ${request.requestId}`);
           return undefined;
         }
-        if (modelCommands !== undefined) {
+        if (modelCommands !== undefined && request.text.trim() !== "" && (request.attachments?.length ?? 0) === 0) {
           const commandReply = modelCommands(request.text);
           if (commandReply !== undefined) {
             console.info(`Model command handled: ${request.requestId}`);
@@ -1145,7 +1182,12 @@ export async function openAgent(
         await refreshMemory(request.requestId);
         await syncChatModel();
         const reminder = memory?.reminderLine();
-        const asked = reminder === undefined ? request : { ...request, text: `${request.text}\n\n${reminder}` };
+        const asked = reminder === undefined
+          ? request
+          : {
+              ...request,
+              text: request.text.trim() === "" ? reminder : `${request.text}\n\n${reminder}`,
+            };
         const text = await executeRequest(root, asked, signal, 300_000, requestTrace);
         if (memoryFs !== undefined) {
           try {
@@ -1170,9 +1212,10 @@ export async function openAgent(
         }
         let submission: Submission;
         try {
+          const steerContent = await buildUserInput(request);
           submission = await root.submit({
             type: "input",
-            content: request.text,
+            content: steerContent,
             requestId: steerId,
             whenBusy: "steer",
             whenIdle: "reject",

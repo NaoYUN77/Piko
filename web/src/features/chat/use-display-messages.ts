@@ -10,9 +10,10 @@ export function useDisplayMessages(history: UiMessage[]) {
   const outgoing = useChatStore((state) => state.outgoing);
   const usage = useChatStore((state) => state.usage);
   const failures = useChatStore((state) => state.failures);
+  const queue = useChatStore((state) => state.queue);
 
   return useMemo(
-    () => buildDisplayMessages(history, { live, outgoing, usage, failures }),
-    [history, live, outgoing, usage, failures],
+    () => buildDisplayMessages(history, { live, outgoing, usage, failures, queue }),
+    [history, live, outgoing, usage, failures, queue],
   );
 }

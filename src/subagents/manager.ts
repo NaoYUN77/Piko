@@ -1067,6 +1067,9 @@ export class SubagentManager {
               workspaceWriteAllowed: holdsWriteLock,
             });
             if (!evaluation.sensitive) return { allowed: true };
+            if (approvals?.isCategoryAllowed(id, evaluation.categoryKey) === true) {
+              return { allowed: true };
+            }
             if (unattended || approvals === undefined) {
               return {
                 allowed: false,

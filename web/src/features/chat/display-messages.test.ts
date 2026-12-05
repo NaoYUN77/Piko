@@ -479,6 +479,43 @@ describe("buildDisplayMessages 队列", () => {
     expect(result).toHaveLength(0);
   });
 
+  it("queued 消息不在可见队列面板中时保留在会话里，避免竞态消失", () => {
+    const queuedItem = outgoing({
+      clientMessageId: "c1",
+      requestId: "req1",
+      text: "竞态消息",
+      status: "queued",
+    });
+
+    // 在队列面板中：不重复显示在聊天流
+    const inQueuePanel = buildDisplayMessages(
+      [],
+      state({
+        outgoing: [queuedItem],
+        queue: [
+          {
+            requestId: "req1",
+            clientMessageId: "c1",
+            text: "竞态消息",
+            createdAt: 0,
+          },
+        ],
+      }),
+    );
+    expect(inQueuePanel).toHaveLength(0);
+
+    // 队列面板已清空（worker 已认领但状态尚未推进）：聊天流必须保留用户消息
+    const emptyQueuePanel = buildDisplayMessages(
+      [],
+      state({
+        outgoing: [queuedItem],
+        queue: [],
+      }),
+    );
+    expect(emptyQueuePanel).toHaveLength(1);
+    expect(emptyQueuePanel[0]!.text).toBe("竞态消息");
+  });
+
   it("仍在发送中的插话气泡保留", () => {
     const result = buildDisplayMessages(
       [],

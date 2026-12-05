@@ -226,10 +226,10 @@ test("ApprovalService supports approve_once, approve_similar caching, deny with 
     service.resolve(pending2.id, { decision: "approve_similar" });
     assert.equal((await p2).allowed, true);
 
-    // Cached second call resolves immediately without adding pending
+    // Cached second call resolves immediately across other runScopes (e.g. daily routines / new sub-agents)
     const o2Cached = await service.requestApproval({
-      runScopeId: "conv-1",
-      caller: { kind: "main", conversationId: "conv-1" },
+      runScopeId: "routine-2",
+      caller: { kind: "subagent", subagentId: "sub-routine-2", task: "daily cleanup" },
       toolName: "bash",
       args: { command: "rm -rf tmp3" },
       evaluation: evalBash,
@@ -237,9 +237,13 @@ test("ApprovalService supports approve_once, approve_similar caching, deny with 
     assert.equal(o2Cached.allowed, true);
     assert.equal(o2Cached.cached, true);
     assert.equal(service.pendingCount, 0);
+    assert.deepEqual(service.listAllowedCategories(), [evalBash.categoryKey]);
 
-    // Clearing run scope resets allowlist
+    // Clearing a single run scope does NOT revoke persistent allow_similar; explicit revoke does
     service.clearRunScope("conv-1");
+    assert.equal(service.isCategoryAllowed("routine-3", evalBash.categoryKey), true);
+    assert.equal(service.revokeAllowedCategory(evalBash.categoryKey), true);
+    assert.equal(service.isCategoryAllowed("conv-1", evalBash.categoryKey), false);
 
     // 3. deny with reason
     const p3 = service.requestApproval({

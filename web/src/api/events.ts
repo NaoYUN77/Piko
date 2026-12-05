@@ -248,7 +248,10 @@ const queuedSchema = z.object({
   clientMessageId: z.string(),
 });
 
-const runningSchema = z.object({ requestId: z.string() });
+const runningSchema = z.object({
+  requestId: z.string(),
+  clientMessageId: z.string().optional(),
+});
 
 const doneSchema = z.object({
   requestId: z.string(),
@@ -340,7 +343,7 @@ export type ParsedServerEvent =
     }
   | { type: "queue.changed"; items: QueuedRequest[] }
   | { type: "request.queued"; requestId: string; clientMessageId: string }
-  | { type: "request.running"; requestId: string }
+  | { type: "request.running"; requestId: string; clientMessageId?: string }
   | { type: "request.done"; requestId: string; message: UiMessage; usage: ModelUsage }
   | { type: "request.failed"; requestId: string; code: string | null; message: string | null }
   | { type: "request.aborted"; requestId: string }

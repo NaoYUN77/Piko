@@ -33,6 +33,7 @@ import { EvalCaptureStore } from "../evals/capture-store.js";
 import { ReplyStyleStore } from "../persona/style.js";
 import { createWebServer } from "./server.js";
 import { WebRequestStore } from "./store.js";
+import { UploadStore } from "./uploads.js";
 import { RequestWorker } from "./worker.js";
 import type { ModelUsedEvent } from "../model-failover.js";
 import { addLocalDays, localParts, zonedInstant } from "../routines/time.js";
@@ -59,6 +60,7 @@ export async function runWebMode(
   }
 
   const store = new WebRequestStore(join(config.dataDir, "web.sqlite"));
+  const uploads = new UploadStore({ dataDir: config.dataDir });
   const hub = new EventHub();
   const sseEventStore = new SseEventStore(join(config.dataDir, "web.sqlite"));
   hub.attachStore(sseEventStore);
@@ -421,6 +423,7 @@ export async function runWebMode(
       hub,
       gate,
       ownerId,
+      uploads,
       ...(process.env.WEB_SHUTDOWN_TIMEOUT_MS === undefined
         ? {}
         : { shutdownTimeoutMs: Number(process.env.WEB_SHUTDOWN_TIMEOUT_MS) }),
@@ -468,6 +471,7 @@ export async function runWebMode(
         ...(memoryFs === undefined ? {} : { memoryDir: memoryFs.directory }),
       },
       replyStyle: replyStyleStore,
+      uploads,
     });
     await app.listen({ port: web.port, host: web.host });
     worker.start();
@@ -537,6 +541,7 @@ export async function runWebMode(
     captureStore?.close();
     approvals.close();
     usageLedger.close();
+    uploads.close();
     store.close();
     connectors?.close();
     watchersStore?.close();

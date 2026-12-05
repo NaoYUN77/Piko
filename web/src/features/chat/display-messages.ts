@@ -3,7 +3,9 @@ import type {
   MessageModel,
   MessageRole,
   ModelUsage,
+  QueuedRequest,
   UiMessage,
+  UploadedAttachment,
 } from "@/api/types";
 import type { OutgoingMessage, OutgoingStatus, RequestFailure } from "@/store/chat";
 
@@ -22,6 +24,7 @@ export type DisplayMessage = {
   errorMessage: string | null;
   tool: { name: string; status: "done" | "failed" } | null;
   hostSource?: HostMessageSource | null;
+  attachments?: UploadedAttachment[];
   usage?: ModelUsage;
   local: boolean;
   /** 本轮运行中的插话（steer），用于用户气泡上的「插话 · 本轮」标记。 */
@@ -34,6 +37,7 @@ export type DisplayState = {
   outgoing: OutgoingMessage[];
   usage: Record<string, ModelUsage>;
   failures: Record<string, RequestFailure>;
+  queue?: QueuedRequest[];
 };
 
 const ROLE_RANK: Record<MessageRole, number> = { user: 0, assistant: 1, system: 2 };
@@ -56,12 +60,15 @@ function mergeMessage(historyMessage: UiMessage, liveMessage: UiMessage): UiMess
     tool: historyMessage.tool ?? liveMessage.tool ?? null,
     errorCode: historyMessage.errorCode ?? liveMessage.errorCode ?? null,
     hostSource: historyMessage.hostSource ?? liveMessage.hostSource ?? null,
+    ...(historyMessage.attachments ?? liveMessage.attachments
+      ? { attachments: historyMessage.attachments ?? liveMessage.attachments }
+      : {}),
   };
 }
 
 export function buildDisplayMessages(
   history: UiMessage[],
-  { live, outgoing, usage, failures }: DisplayState,
+  { live, outgoing, usage, failures, queue }: DisplayState,
 ): DisplayMessage[] {
   const byId = new Map<string, UiMessage>();
   const historyIds = new Set<string>();
@@ -155,6 +162,11 @@ export function buildDisplayMessages(
       errorMessage,
       tool: message.tool ?? null,
       hostSource: message.hostSource ?? null,
+      ...(message.attachments && message.attachments.length > 0
+        ? { attachments: message.attachments }
+        : item?.attachments && item.attachments.length > 0
+          ? { attachments: item.attachments }
+          : {}),
       usage: usageInfo,
       local: false,
       steer: message.requestId?.startsWith("steer:") === true,
@@ -163,10 +175,20 @@ export function buildDisplayMessages(
     });
   }
 
+  const queuedClientIds = queue ? new Set(queue.map((q) => q.clientMessageId)) : null;
+  const queuedRequestIds = queue ? new Set(queue.map((q) => q.requestId)) : null;
+
   for (const item of outgoing) {
-    // 排队中的普通消息显示在输入框上方的队列面板，不重复出现在会话里。
-    // 正在发送的插话仍属于本轮上下文，保留气泡。
-    if (item.status === "queued" && item.steer !== true) continue;
+    // 排队中的普通消息仅当确实存在于可见队列面板中时才从聊天流隐藏；
+    // 若服务端 worker 已认领（queue 已清空）但状态仍暂为 queued，必须保留在聊天流，
+    // 避免用户刚发的消息在队列面板和聊天流两边同时消失。
+    if (item.status === "queued" && item.steer !== true) {
+      const visibleInQueuePanel =
+        queue === undefined ||
+        (item.clientMessageId !== "" && queuedClientIds!.has(item.clientMessageId)) ||
+        (!!item.requestId && queuedRequestIds!.has(item.requestId));
+      if (visibleInQueuePanel) continue;
+    }
 
     // 只与服务器 user 消息去重；不能按文本或 assistant 的 requestId 猜。
     const matched =
@@ -191,6 +213,9 @@ export function buildDisplayMessages(
           ? item.errorMessage ?? failure?.message ?? null
           : null,
       tool: null,
+      ...(item.attachments && item.attachments.length > 0
+        ? { attachments: item.attachments }
+        : {}),
       local: true,
       steer:
         item.steer === true || item.requestId?.startsWith("steer:") === true,

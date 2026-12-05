@@ -27,6 +27,20 @@ data class MessageModel(
 data class ToolSummary(val name: String = "", val status: String = "")
 
 @Serializable
+data class UploadedAttachment(
+    val id: String = "",
+    val name: String = "",
+    val mimeType: String = "",
+    val bytes: Long = 0,
+    val kind: String = "file",
+    val workspacePath: String = "",
+    val url: String = "",
+)
+
+@Serializable
+data class UploadResponse(val upload: UploadedAttachment = UploadedAttachment())
+
+@Serializable
 data class UiMessage(
     val id: String = "",
     val role: String = "",
@@ -39,6 +53,7 @@ data class UiMessage(
     val errorCode: String? = null,
     val tool: ToolSummary? = null,
     val hostSource: String? = null,
+    val attachments: List<UploadedAttachment> = emptyList(),
 )
 
 @Serializable
@@ -54,13 +69,18 @@ data class QueuedRequest(
     val clientMessageId: String = "",
     val text: String = "",
     val createdAt: Long = 0,
+    val attachments: List<UploadedAttachment> = emptyList(),
 )
 
 @Serializable
 data class QueueResponse(val items: List<QueuedRequest> = emptyList())
 
 @Serializable
-data class SubmitMessageRequest(val clientMessageId: String, val text: String)
+data class SubmitMessageRequest(
+    val clientMessageId: String,
+    val text: String,
+    val attachmentIds: List<String>? = null,
+)
 
 @Serializable
 data class SubmitMessageResponse(val requestId: String = "", val status: String = "queued")

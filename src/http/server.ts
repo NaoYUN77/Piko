@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -97,6 +98,13 @@ type FlatBrowserRuntime = BrowserSessionsLike & {
 };
 import type { UiMessage } from "./projection.js";
 import type { WebRequestStore } from "./store.js";
+import {
+  contentDispositionFor,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  UploadError,
+  type UploadStore,
+  type UploadView,
+} from "./uploads.js";
 import type { RequestWorker, WebAgent } from "./worker.js";
 
 export type WebServerOptions = {
@@ -139,6 +147,7 @@ export type WebServerOptions = {
     readonly memoryDir?: string;
   };
   readonly replyStyle?: ReplyStyleStore;
+  readonly uploads?: UploadStore;
   readonly log?: (line: string) => void;
 };
 
@@ -320,7 +329,7 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
       callback(null, config.allowedOrigins.includes(origin));
     },
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Authorization", "Content-Type", "Cache-Control", "Last-Event-ID", "X-Aster-Client"],
+    allowedHeaders: ["Authorization", "Content-Type", "Cache-Control", "Last-Event-ID", "X-Aster-Client", "X-File-Name"],
     maxAge: 600,
   });
   await app.register(rateLimit, { global: false });
@@ -366,27 +375,107 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
 
   app.get("/api/v1/health", async () => ({ ok: true, version: options.version, serverTime: new Date().toISOString(), latestEventId: hub.latestEventId() }));
 
-  app.post("/api/v1/messages", async (request, reply) => {
-    const body = request.body as { clientMessageId?: unknown; text?: unknown } | undefined;
+  const uploadReply = (error: unknown, reply: FastifyReply) => {
+    if (error instanceof UploadError) {
+      return reply.code(error.statusCode).send(errorBody(error.code, error.message));
+    }
+    log(`Upload request failed: ${error instanceof Error ? error.message : String(error)}`);
+    return reply.code(500).send(errorBody("UPLOAD_FAILED", "上传失败，请重试"));
+  };
+
+  await app.register(async (uploadScope) => {
+    uploadScope.removeAllContentTypeParsers();
+    uploadScope.addContentTypeParser("*", (_request, payload, done) => {
+      done(null, payload);
+    });
+    uploadScope.post("/api/v1/uploads", guarded(uploadReply, async (request, reply) => {
+      if (options.uploads === undefined) {
+        return disabled(reply, "UPLOADS_DISABLED", "文件上传未启用");
+      }
+      const rawName = request.headers["x-file-name"];
+      const filename = typeof rawName === "string" ? rawName : undefined;
+      const rawType = request.headers["content-type"];
+      const mimeType = typeof rawType === "string" ? rawType : undefined;
+      const rawLen = request.headers["content-length"];
+      const contentLength = typeof rawLen === "string" && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+      const record = await options.uploads.saveStream({
+        stream: request.body as Readable,
+        ...(filename === undefined ? {} : { filename }),
+        ...(mimeType === undefined ? {} : { mimeType }),
+        ...(contentLength === undefined ? {} : { contentLength }),
+      });
+      return reply.code(201).send({ upload: options.uploads.toView(record) });
+    }));
+  });
+
+  app.get("/api/v1/uploads/:id", guarded(uploadReply, async (request, reply) => {
+    if (options.uploads === undefined) {
+      return disabled(reply, "UPLOADS_DISABLED", "文件上传未启用");
+    }
+    const { id } = request.params as { id: string };
+    const { record, stream } = options.uploads.openReadStream(id);
+    reply.header("Content-Type", record.mimeType);
+    reply.header("Content-Length", String(record.bytes));
+    reply.header("Content-Disposition", contentDispositionFor(record));
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Cache-Control", "private, max-age=3600");
+    return reply.send(stream);
+  }));
+
+  const uploadErrorOnly = (error: unknown, reply: FastifyReply) => {
+    if (error instanceof UploadError) {
+      return reply.code(error.statusCode).send(errorBody(error.code, error.message));
+    }
+    throw error;
+  };
+
+  function parseAttachmentIds(raw: unknown): { ok: true; ids: string[] } | { ok: false } {
+    if (raw === undefined) return { ok: true, ids: [] };
+    if (!Array.isArray(raw) || raw.length > MAX_ATTACHMENTS_PER_MESSAGE) return { ok: false };
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string" || item.trim() === "") return { ok: false };
+      if (!out.includes(item)) out.push(item);
+    }
+    return { ok: true, ids: out };
+  }
+
+  app.post("/api/v1/messages", guarded(uploadErrorOnly, async (request, reply) => {
+    const body = request.body as { clientMessageId?: unknown; text?: unknown; attachmentIds?: unknown } | undefined;
     const clientMessageId = body?.clientMessageId;
-    const text = body?.text;
+    const rawText = body?.text;
     if (typeof clientMessageId !== "string" || clientMessageId.length < 1 || clientMessageId.length > 200) {
       return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
     }
-    if (typeof text !== "string" || text.trim() === "") {
+    const parsedIds = parseAttachmentIds(body?.attachmentIds);
+    if (!parsedIds.ok) {
+      return reply.code(400).send(errorBody("INVALID_REQUEST", "附件参数不合法"));
+    }
+    const text = rawText === undefined && parsedIds.ids.length > 0 ? "" : rawText;
+    if (typeof text !== "string") {
+      return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
+    }
+    if (text.trim() === "" && parsedIds.ids.length === 0) {
       return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
     }
     if (text.length > 32_000) {
       return reply.code(400).send(errorBody("TEXT_TOO_LONG", "消息过长，最多 32000 个字符"));
     }
-    const { row, created } = store.enqueue(clientMessageId, text);
+    let attachments: UploadView[] = [];
+    if (parsedIds.ids.length > 0) {
+      if (options.uploads === undefined) {
+        return disabled(reply, "UPLOADS_DISABLED", "文件上传未启用");
+      }
+      attachments = options.uploads.getMany(parsedIds.ids).map((record) => options.uploads!.toView(record));
+    }
+    const { row, created } = store.enqueue(clientMessageId, text, attachments);
     if (created) {
       hub.broadcast("request.queued", { requestId: row.request_id, clientMessageId });
       hub.broadcast("queue.changed", { items: store.listQueued() });
       worker.notify();
     }
     return reply.code(202).send({ requestId: row.request_id, status: row.status });
-  });
+  }));
 
   app.get("/api/v1/queue", async () => ({ items: store.listQueued() }));
 
@@ -405,9 +494,18 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
       const page = await agent.history({ ...(before === undefined ? {} : { before }), limit });
       return {
         ...page,
-        messages: page.messages.map((message) => message.requestId === null
-          ? message
-          : { ...message, clientMessageId: store.clientMessageId(message.requestId) ?? null }),
+        messages: page.messages.map((message) => {
+          if (message.requestId === null) return message;
+          const clientMessageId = store.clientMessageId(message.requestId) ?? null;
+          const attachments = message.role === "user"
+            ? store.attachmentsForRequest(message.requestId)
+            : undefined;
+          return {
+            ...message,
+            clientMessageId,
+            ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+          };
+        }),
       };
     } catch (error) {
       if ((error as { code?: unknown }).code === "INVALID_REQUEST") {
@@ -428,28 +526,46 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
     return { requestId, status: "aborted" };
   });
 
-  app.post("/api/v1/requests/:requestId/steer", async (request, reply) => {
+  app.post("/api/v1/requests/:requestId/steer", guarded(uploadErrorOnly, async (request, reply) => {
     const { requestId } = request.params as { requestId: string };
-    const body = request.body as { clientMessageId?: unknown; text?: unknown } | undefined;
+    const body = request.body as { clientMessageId?: unknown; text?: unknown; attachmentIds?: unknown } | undefined;
     const clientMessageId = body?.clientMessageId;
-    const text = body?.text;
+    const rawText = body?.text;
     if (typeof clientMessageId !== "string" || clientMessageId.length < 1 || clientMessageId.length > 200) {
       return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
     }
-    if (typeof text !== "string" || text.trim() === "") {
+    const parsedIds = parseAttachmentIds(body?.attachmentIds);
+    if (!parsedIds.ok) {
+      return reply.code(400).send(errorBody("INVALID_REQUEST", "附件参数不合法"));
+    }
+    const text = rawText === undefined && parsedIds.ids.length > 0 ? "" : rawText;
+    if (typeof text !== "string" || (text.trim() === "" && parsedIds.ids.length === 0)) {
       return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
     }
     if (text.length > 32_000) {
       return reply.code(400).send(errorBody("TEXT_TOO_LONG", "消息过长，最多 32000 个字符"));
     }
-    const result = await worker.steer(requestId, clientMessageId, text);
+    let attachments: UploadView[] = [];
+    if (parsedIds.ids.length > 0) {
+      if (options.uploads === undefined) {
+        return disabled(reply, "UPLOADS_DISABLED", "文件上传未启用");
+      }
+      attachments = options.uploads.getMany(parsedIds.ids).map((record) => options.uploads!.toView(record));
+    }
+    const result = await worker.steer(
+      requestId,
+      clientMessageId,
+      text,
+      undefined,
+      attachments.length > 0 ? attachments : undefined,
+    );
     if (!result.ok) {
       return result.reason === "no_active_request"
         ? reply.code(409).send(errorBody("NO_ACTIVE_REQUEST", "没有正在运行的请求"))
         : reply.code(409).send(errorBody("REQUEST_NOT_ACTIVE", "请求不是当前运行的请求"));
     }
     return reply.code(202).send({ steerId: result.steerId, requestId, status: "accepted" });
-  });
+  }));
 
   app.post("/api/v1/requests/:requestId/promote", async (request, reply) => {
     const { requestId } = request.params as { requestId: string };

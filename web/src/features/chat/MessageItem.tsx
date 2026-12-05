@@ -1,9 +1,10 @@
 import { memo } from "react";
-import { Bell, CalendarClock, Clock3, Radar, RotateCcw, Square } from "lucide-react";
+import { Bell, CalendarClock, Clock3, FileText, Radar, RotateCcw, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { errorText } from "@/api/errors";
+import { formatFileSize, resolveUploadUrl } from "@/api/uploads";
 import { cn } from "@/lib/utils";
 import { formatTime } from "@/lib/time";
 import { DegradedNotice } from "@/features/models/DegradedNotice";
@@ -115,11 +116,52 @@ export const MessageItem = memo(function MessageItem({
 
   if (message.role === "user") {
     const pending = message.status === "sending" || message.status === "queued";
+    const attachments = message.attachments ?? [];
+    const hasText = message.text.trim() !== "";
     return (
-      <div className="flex flex-col items-end gap-1 animate-fade-up">
-        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] border border-hairline bg-bubble-user px-4 py-2.5 text-[14.5px] leading-[1.68] text-bubble-user-foreground sm:max-w-[74%]">
-          {message.text}
-        </div>
+      <div className="flex flex-col items-end gap-1.5 animate-fade-up">
+        {attachments.length > 0 && (
+          <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5 sm:max-w-[74%]">
+            {attachments.map((att) =>
+              att.kind === "image" ? (
+                <a
+                  key={att.id}
+                  href={resolveUploadUrl(att.url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block overflow-hidden rounded-2xl border border-hairline bg-card transition-opacity hover:opacity-90"
+                  title={`${att.name} (${formatFileSize(att.bytes)})`}
+                >
+                  <img
+                    src={resolveUploadUrl(att.url)}
+                    alt={att.name}
+                    loading="lazy"
+                    className="max-h-48 max-w-[220px] object-cover"
+                  />
+                </a>
+              ) : (
+                <a
+                  key={att.id}
+                  href={resolveUploadUrl(att.url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-hairline bg-card px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-selected"
+                >
+                  <FileText className="size-3.5 shrink-0 text-text-secondary" />
+                  <span className="truncate font-medium">{att.name}</span>
+                  <span className="shrink-0 text-[10px] text-text-muted">
+                    {formatFileSize(att.bytes)}
+                  </span>
+                </a>
+              ),
+            )}
+          </div>
+        )}
+        {hasText && (
+          <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[20px] border border-hairline bg-bubble-user px-4 py-2.5 text-[14.5px] leading-[1.68] text-bubble-user-foreground sm:max-w-[74%]">
+            {message.text}
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-1.5 pr-1 text-[11px] text-text-muted">
           {message.steer && (
             <span className="rounded-full border border-border bg-chip px-1.5 py-0.5 font-medium text-foreground">

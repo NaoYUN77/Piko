@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { MessageAttachmentView } from "../messages.js";
 import { stmtCache, STORE_PRAGMAS, withTransaction, type PreparedStatement } from "../sqlite.js";
 
 export type WebRequestStatus = "queued" | "running" | "promoted" | "done" | "failed" | "aborted";
@@ -11,6 +12,7 @@ export type QueuedRequestView = {
   readonly clientMessageId: string;
   readonly text: string;
   readonly createdAt: number;
+  readonly attachments?: readonly MessageAttachmentView[];
 };
 
 export type ModelRefView = { readonly id: string; readonly label: string };
@@ -26,6 +28,7 @@ export type WebRequestRow = {
   readonly request_id: string;
   readonly client_message_id: string;
   readonly text: string;
+  readonly attachments_json: string | null;
   readonly status: WebRequestStatus;
   readonly reply: string | null;
   readonly error_code: string | null;
@@ -66,6 +69,7 @@ export class WebRequestStore {
         request_id TEXT PRIMARY KEY,
         client_message_id TEXT NOT NULL,
         text TEXT NOT NULL,
+        attachments_json TEXT,
         status TEXT NOT NULL,
         reply TEXT,
         error_code TEXT,
@@ -81,6 +85,10 @@ export class WebRequestStore {
       CREATE UNIQUE INDEX IF NOT EXISTS web_requests_client ON web_requests(client_message_id);
       CREATE INDEX IF NOT EXISTS web_requests_status ON web_requests(status, created_at);
     `);
+    const columns = this.db.prepare("PRAGMA table_info(web_requests)").all() as { name: string }[];
+    if (!columns.some((col) => col.name === "attachments_json")) {
+      this.db.exec("ALTER TABLE web_requests ADD COLUMN attachments_json TEXT");
+    }
     this.stmt(`
       UPDATE web_requests
          SET status = 'failed', error_code = 'PROCESS_INTERRUPTED',
@@ -93,20 +101,27 @@ export class WebRequestStore {
     return this.db;
   }
 
-  enqueue(clientMessageId: string, text: string): { row: WebRequestRow; created: boolean } {
+  enqueue(
+    clientMessageId: string,
+    text: string,
+    attachments?: readonly MessageAttachmentView[],
+  ): { row: WebRequestRow; created: boolean } {
     const requestId = `req_${randomBytes(12).toString("base64url")}`;
     const now = Date.now();
+    const attachmentsJson = attachments !== undefined && attachments.length > 0
+      ? JSON.stringify(attachments)
+      : null;
     const inserted = this.stmt(`
-      INSERT OR IGNORE INTO web_requests (request_id, client_message_id, text, status, created_at)
-      VALUES (?, ?, ?, 'queued', ?)
+      INSERT OR IGNORE INTO web_requests (request_id, client_message_id, text, attachments_json, status, created_at)
+      VALUES (?, ?, ?, ?, 'queued', ?)
       RETURNING *
-    `).get(requestId, clientMessageId, text, now) as WebRequestRow | undefined;
+    `).get(requestId, clientMessageId, text, attachmentsJson, now) as WebRequestRow | undefined;
     if (inserted !== undefined) return { row: inserted, created: true };
     const existing = this.stmt("SELECT * FROM web_requests WHERE client_message_id = ?").get(clientMessageId) as
       | WebRequestRow
       | undefined;
     if (existing !== undefined) return { row: existing, created: false };
-    return this.enqueue(clientMessageId, text);
+    return this.enqueue(clientMessageId, text, attachments);
   }
 
   get(requestId: string): WebRequestRow | undefined {
@@ -122,6 +137,14 @@ export class WebRequestStore {
     return row?.client_message_id;
   }
 
+  attachmentsForRequest(requestId: string): readonly MessageAttachmentView[] | undefined {
+    const row = this.stmt("SELECT attachments_json FROM web_requests WHERE request_id = ?").get(requestId) as
+      | { attachments_json: string | null }
+      | undefined;
+    const parsed = parseAttachmentsJson(row?.attachments_json);
+    return parsed.length > 0 ? parsed : undefined;
+  }
+
   active(): WebRequestRow | undefined {
     return this.stmt("SELECT * FROM web_requests WHERE status = 'running' ORDER BY started_at LIMIT 1").get() as
       | WebRequestRow
@@ -130,17 +153,27 @@ export class WebRequestStore {
 
   listQueued(limit = 100): QueuedRequestView[] {
     const rows = this.stmt(`
-      SELECT request_id, client_message_id, text, created_at FROM web_requests
+      SELECT request_id, client_message_id, text, attachments_json, created_at FROM web_requests
        WHERE status = 'queued'
        ORDER BY created_at, rowid
        LIMIT ?
-    `).all(limit) as { request_id: string; client_message_id: string; text: string; created_at: number }[];
-    return rows.map((row) => ({
-      requestId: row.request_id,
-      clientMessageId: row.client_message_id,
-      text: row.text,
-      createdAt: row.created_at,
-    }));
+    `).all(limit) as {
+      request_id: string;
+      client_message_id: string;
+      text: string;
+      attachments_json: string | null;
+      created_at: number;
+    }[];
+    return rows.map((row) => {
+      const attachments = parseAttachmentsJson(row.attachments_json);
+      return {
+        requestId: row.request_id,
+        clientMessageId: row.client_message_id,
+        text: row.text,
+        createdAt: row.created_at,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
+    });
   }
 
   markPromoted(requestId: string): boolean {
@@ -244,5 +277,41 @@ export class WebRequestStore {
     if (this.closed) return;
     this.closed = true;
     this.db.close();
+  }
+}
+
+export function parseAttachmentsJson(raw: string | null | undefined): MessageAttachmentView[] {
+  if (typeof raw !== "string" || raw.trim() === "") return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: MessageAttachmentView[] = [];
+    for (const item of parsed) {
+      if (item === null || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      if (
+        typeof obj.id !== "string"
+        || typeof obj.name !== "string"
+        || typeof obj.mimeType !== "string"
+        || typeof obj.bytes !== "number"
+        || (obj.kind !== "image" && obj.kind !== "file")
+        || typeof obj.workspacePath !== "string"
+        || typeof obj.url !== "string"
+      ) {
+        continue;
+      }
+      out.push({
+        id: obj.id,
+        name: obj.name,
+        mimeType: obj.mimeType,
+        bytes: obj.bytes,
+        kind: obj.kind,
+        workspacePath: obj.workspacePath,
+        url: obj.url,
+      });
+    }
+    return out;
+  } catch {
+    return [];
   }
 }

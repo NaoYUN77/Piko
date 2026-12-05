@@ -168,6 +168,7 @@ export class ApprovalService {
   private readonly durablePending = new Map<string, DurablePendingEntry>();
   private durableDeliverer: DurableSignalDeliverer | undefined;
   private readonly runAllowlists = new Map<string, Set<string>>();
+  private readonly persistentAllowlist = new Set<string>();
   private readonly waitListeners = new Set<(waiting: boolean) => void>();
   private closed = false;
 
@@ -182,6 +183,7 @@ export class ApprovalService {
     this.shutdownSignal = options.shutdownSignal;
     this.log = options.log ?? ((line) => console.error(line));
     this.initSchema();
+    this.hydratePersistentAllowlist();
     this.markStalePendingInterrupted();
     this.hydrateDurablePending();
   }
@@ -208,6 +210,11 @@ export class ApprovalService {
         signal_key TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, created_at);
+      CREATE TABLE IF NOT EXISTS approval_allowlists (
+        category_key TEXT PRIMARY KEY,
+        granted_at TEXT NOT NULL,
+        source_approval_id TEXT
+      );
     `);
     const columns = new Set(
       (this.db.prepare("PRAGMA table_info(approval_requests)").all() as { name: string }[]).map((col) => col.name),
@@ -217,6 +224,13 @@ export class ApprovalService {
     }
     if (!columns.has("signal_key")) {
       this.db.exec("ALTER TABLE approval_requests ADD COLUMN signal_key TEXT");
+    }
+  }
+
+  private hydratePersistentAllowlist(): void {
+    const rows = this.db.prepare("SELECT category_key FROM approval_allowlists").all() as { category_key: string }[];
+    for (const row of rows) {
+      this.persistentAllowlist.add(row.category_key);
     }
   }
 
@@ -257,7 +271,19 @@ export class ApprovalService {
   }
 
   isCategoryAllowed(runScopeId: string, categoryKey: string): boolean {
-    return this.runAllowlists.get(runScopeId)?.has(categoryKey) === true;
+    return this.persistentAllowlist.has(categoryKey)
+      || this.runAllowlists.get(runScopeId)?.has(categoryKey) === true;
+  }
+
+  listAllowedCategories(): string[] {
+    return [...this.persistentAllowlist].sort();
+  }
+
+  revokeAllowedCategory(categoryKey: string): boolean {
+    const existed = this.persistentAllowlist.delete(categoryKey);
+    for (const set of this.runAllowlists.values()) set.delete(categoryKey);
+    this.db.prepare("DELETE FROM approval_allowlists WHERE category_key = ?").run(categoryKey);
+    return existed;
   }
 
   async attachDurableDeliverer(
@@ -292,7 +318,7 @@ export class ApprovalService {
     if (existing !== undefined) {
       if (existing.status === "approved_once" || existing.status === "approved_similar") {
         if (existing.status === "approved_similar") {
-          this.allowCategory(existing.run_scope_id, existing.category_key);
+          this.allowCategory(existing.run_scope_id, existing.category_key, existing.id);
         }
         return { state: "resolved", allowed: true };
       }
@@ -417,7 +443,16 @@ export class ApprovalService {
     };
   }
 
-  private allowCategory(runScopeId: string, categoryKey: string): void {
+  private allowCategory(runScopeId: string, categoryKey: string, sourceApprovalId?: string): void {
+    this.persistentAllowlist.add(categoryKey);
+    try {
+      this.db.prepare(`
+        INSERT OR REPLACE INTO approval_allowlists (category_key, granted_at, source_approval_id)
+        VALUES (?, ?, ?)
+      `).run(categoryKey, new Date().toISOString(), sourceApprovalId ?? null);
+    } catch {
+      // Fall back to in-memory cache if DB is closing.
+    }
     let set = this.runAllowlists.get(runScopeId);
     if (set === undefined) {
       set = new Set<string>();
@@ -468,8 +503,7 @@ export class ApprovalService {
       return Promise.reject(createAbortError(signal));
     }
 
-    const allowedCategories = this.runAllowlists.get(input.runScopeId);
-    if (allowedCategories?.has(input.evaluation.categoryKey)) {
+    if (this.isCategoryAllowed(input.runScopeId, input.evaluation.categoryKey)) {
       return Promise.resolve({ allowed: true, cached: true });
     }
 
@@ -597,7 +631,7 @@ export class ApprovalService {
 
       this.updateResolution(id, status, resolvedAt, trimmedReason);
       if (input.decision === "approve_similar") {
-        this.allowCategory(waiter.runScopeId, waiter.view.categoryKey);
+        this.allowCategory(waiter.runScopeId, waiter.view.categoryKey, id);
       }
       const updated = this.resolvedView(waiter.view, status, resolvedAt, trimmedReason);
       if (this.pendingCount === 0) this.notifyWaitActive(false);
@@ -616,7 +650,7 @@ export class ApprovalService {
 
     this.updateResolution(id, status, resolvedAt, trimmedReason);
     if (input.decision === "approve_similar") {
-      this.allowCategory(entry.runScopeId, entry.view.categoryKey);
+      this.allowCategory(entry.runScopeId, entry.view.categoryKey, id);
     }
     const updated = this.resolvedView(entry.view, status, resolvedAt, trimmedReason);
     if (this.pendingCount === 0) this.notifyWaitActive(false);

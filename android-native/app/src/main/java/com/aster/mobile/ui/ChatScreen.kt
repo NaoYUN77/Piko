@@ -1,5 +1,10 @@
 package com.aster.mobile.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -11,6 +16,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,11 +48,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Refresh
@@ -54,6 +64,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.ThumbDownOffAlt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -73,8 +84,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -147,9 +160,15 @@ fun ChatScreen(
         Conversation.assistantPrompts(ui.messages)
     }
 
-    // Follow the stream: stay pinned to bottom when new content arrives.
-    LaunchedEffect(ui.messages.size, ui.live?.text?.length) {
-        if (ui.messages.isNotEmpty()) {
+    // Follow the stream: stay pinned to bottom when new content or thinking state arrives.
+    LaunchedEffect(
+        grouped.size,
+        grouped.lastOrNull()?.message?.id,
+        ui.live != null,
+        ui.live?.text?.length,
+        ui.live?.thinking?.length,
+    ) {
+        if (grouped.isNotEmpty() || ui.live != null) {
             listState.scrollToItem(grouped.size + 2)
         }
     }
@@ -239,6 +258,12 @@ fun ChatScreen(
                 )
             }
 
+            val docPicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments(),
+            ) { uris ->
+                uris.forEach { uri -> vm.uploadAttachment(uri) }
+            }
+
             Composer(
                 ui = ui,
                 onSend = { text ->
@@ -247,6 +272,9 @@ fun ChatScreen(
                 },
                 onStop = { vm.abortActive() },
                 onModelClick = { showModelSheet = true },
+                onAttachClick = { docPicker.launch(arrayOf("*/*")) },
+                onPasteImageUri = { uri -> vm.uploadAttachment(uri) },
+                onRemoveAttachment = { localId -> vm.removePendingAttachment(localId) },
             )
         }
 
@@ -367,18 +395,57 @@ private fun MessageRow(entry: Conversation.GroupedEntry, vm: PikoViewModel, prom
 @Composable
 private fun UserBubble(item: ChatItem, vm: PikoViewModel) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Piko.bubbleUser,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            Text(
-                item.text,
-                color = Piko.bubbleUserForeground,
-                fontSize = 14.5.sp,
-                lineHeight = 24.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            )
+        if (item.attachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .padding(bottom = if (item.text.isNotBlank()) 6.dp else 0.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item.attachments.forEach { att ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Piko.card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                if (att.kind == "image") Icons.Outlined.Image else Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = Piko.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                att.name,
+                                color = Piko.foreground,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (item.text.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Piko.bubbleUser,
+                modifier = Modifier.widthIn(max = 300.dp),
+            ) {
+                Text(
+                    item.text,
+                    color = Piko.bubbleUserForeground,
+                    fontSize = 14.5.sp,
+                    lineHeight = 24.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
         }
         Row(
             Modifier.padding(top = 4.dp, end = 4.dp),
@@ -1501,10 +1568,27 @@ private fun NotificationPromptBanner(onEnable: () -> Unit, onDismiss: () -> Unit
 
 /* ============================ composer ============================ */
 
+private fun readClipboardImageUri(context: Context): Uri? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    if (!cm.hasPrimaryClip()) return null
+    val clip = cm.primaryClip ?: return null
+    val desc = clip.description
+    val count = clip.itemCount
+    for (i in 0 until count) {
+        val uri = clip.getItemAt(i)?.uri ?: continue
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val isImageMime = mime?.startsWith("image/", ignoreCase = true) == true ||
+            (desc != null && desc.hasMimeType("image/*"))
+        if (isImageMime) return uri
+    }
+    return null
+}
+
 /**
  * Composer.tsx port — a single 24dp-rounded card (composer bg + 1dp border):
- * borderless multi-line input on top; bottom bar holds the model pill on the
- * left and a 32dp round send/stop button on the right.
+ * attachment preview chips + clipboard image paste pill + borderless multi-line
+ * input on top; bottom bar holds the attach button + model pill on the left
+ * and a 32dp round send/stop button on the right.
  */
 @Composable
 private fun Composer(
@@ -1512,14 +1596,31 @@ private fun Composer(
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onModelClick: () -> Unit,
+    onAttachClick: () -> Unit,
+    onPasteImageUri: (Uri) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
+    var clipboardImageUri by remember { mutableStateOf<Uri?>(null) }
+    var dismissedClipboardUri by remember { mutableStateOf<Uri?>(null) }
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val running = ui.activeStatus == "running"
-    val hasText = text.isNotBlank()
+    val hasUploading = ui.pendingAttachments.any { it.uploading }
+    val hasReadyAttachment = ui.pendingAttachments.any { it.uploaded != null }
+    val canSend = (text.isNotBlank() || hasReadyAttachment) && !hasUploading
+
+    fun refreshClipboardImage() {
+        val candidate = runCatching { readClipboardImageUri(context) }.getOrNull()
+        clipboardImageUri = if (candidate != null && candidate != dismissedClipboardUri) candidate else null
+    }
+
+    LaunchedEffect(ui.foregroundResumeEpoch) {
+        refreshClipboardImage()
+    }
 
     fun submit() {
-        if (text.isBlank()) return
+        if (!canSend) return
         onSend(text)
         text = ""
         focusManager.clearFocus()
@@ -1531,6 +1632,64 @@ private fun Composer(
             .background(Piko.stage)
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
+        val clipUri = clipboardImageUri
+        if (clipUri != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = {
+                        dismissedClipboardUri = clipUri
+                        clipboardImageUri = null
+                        onPasteImageUri(clipUri)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Piko.card,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.ContentPaste,
+                            contentDescription = null,
+                            tint = Piko.foreground,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "粘贴剪贴板图片",
+                            color = Piko.foreground,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    dismissedClipboardUri = clipUri
+                                    clipboardImageUri = null
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "忽略剪贴板图片",
+                                tint = Piko.textMuted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1538,12 +1697,79 @@ private fun Composer(
                 .border(1.dp, Piko.border, RoundedCornerShape(24.dp))
                 .background(Piko.composer),
         ) {
+            if (ui.pendingAttachments.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ui.pendingAttachments.forEach { att ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Piko.card,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                            ) {
+                                if (att.uploading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = Piko.foreground,
+                                    )
+                                } else {
+                                    Icon(
+                                        if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = Piko.textSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    att.name,
+                                    color = Piko.foreground,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp),
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Box(
+                                    Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRemoveAttachment(att.localId) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "移除附件",
+                                        tint = Piko.textMuted,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Borderless multi-line input.
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp)) {
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 144.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 24.dp, max = 144.dp)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) refreshClipboardImage()
+                        },
                     textStyle = TextStyle(
                         color = Piko.foreground,
                         fontSize = 14.5.sp,
@@ -1564,11 +1790,30 @@ private fun Composer(
                 }
             }
 
-            // Card-internal bottom bar: model pill left, send/stop right.
+            // Card-internal bottom bar: attach + model pill left, send/stop right.
             Row(
                 Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, Piko.chipBorder, CircleShape)
+                        .background(Piko.chip)
+                        .clickable(onClick = onAttachClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.AttachFile,
+                        contentDescription = "上传图片或文件",
+                        tint = Piko.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                Spacer(Modifier.width(6.dp))
+
                 Surface(
                     onClick = onModelClick,
                     shape = RoundedCornerShape(999.dp),
@@ -1586,7 +1831,7 @@ private fun Composer(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 150.dp),
+                            modifier = Modifier.widthIn(max = 140.dp),
                         )
                         Icon(
                             Icons.Outlined.ExpandMore,
@@ -1625,14 +1870,14 @@ private fun Composer(
                     Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (hasText) Piko.primary else Piko.sendIdle)
-                        .clickable(enabled = hasText) { submit() },
+                        .background(if (canSend) Piko.primary else Piko.sendIdle)
+                        .clickable(enabled = canSend) { submit() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Outlined.ArrowUpward,
                         contentDescription = if (running) "插话" else "发送",
-                        tint = if (hasText) Piko.primaryForeground else Piko.textMuted,
+                        tint = if (canSend) Piko.primaryForeground else Piko.textMuted,
                         modifier = Modifier.size(16.dp),
                     )
                 }

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { LiveStreamSnapshot } from "@/api/events";
 import type { SseState } from "@/api/sse";
-import type { ModelUsage, QueuedRequest, UiMessage } from "@/api/types";
+import type { ModelUsage, QueuedRequest, UiMessage, UploadedAttachment } from "@/api/types";
 
 export type OutgoingStatus = "sending" | "queued" | "running" | "done" | "failed" | "aborted";
 
@@ -9,6 +9,7 @@ export type OutgoingMessage = {
   clientMessageId: string;
   requestId?: string;
   text: string;
+  attachments?: UploadedAttachment[];
   createdAt: number;
   status: OutgoingStatus;
   /** 本轮运行中的插话（steer），不是新的排队请求。 */
@@ -39,7 +40,11 @@ type ChatState = {
   lastEventAt: number | null;
   modelVersion: number;
 
-  addOutgoing: (text: string, steer?: boolean) => string;
+  addOutgoing: (
+    text: string,
+    steer?: boolean,
+    attachments?: UploadedAttachment[],
+  ) => string;
   updateOutgoing: (clientMessageId: string, patch: Partial<OutgoingMessage>) => void;
   updateByRequestId: (requestId: string, patch: Partial<OutgoingMessage>) => void;
   removeOutgoing: (clientMessageId: string) => void;
@@ -95,7 +100,7 @@ const initial = {
 export const useChatStore = create<ChatState>((set) => ({
   ...initial,
 
-  addOutgoing: (text, steer = false) => {
+  addOutgoing: (text, steer = false, attachments) => {
     const clientMessageId = newClientMessageId();
     set((state) => ({
       outgoing: [
@@ -103,6 +108,7 @@ export const useChatStore = create<ChatState>((set) => ({
         {
           clientMessageId,
           text,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
           createdAt: Date.now(),
           status: "sending",
           ...(steer ? { steer: true } : {}),

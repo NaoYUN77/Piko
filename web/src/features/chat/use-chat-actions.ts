@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { abortRequest, getQueue, promoteRequest, sendMessage, steerRequest } from "@/api/client";
 import { errorText, toApiError, userFacingMessage } from "@/api/errors";
-import type { QueuedRequest } from "@/api/types";
+import type { QueuedRequest, UploadedAttachment } from "@/api/types";
 import type { DisplayMessage } from "./use-display-messages";
 import { useChatStore, type OutgoingStatus } from "@/store/chat";
 
@@ -15,22 +15,29 @@ export function useSendMessage() {
   const updateOutgoing = useChatStore((state) => state.updateOutgoing);
 
   return useCallback(
-    async (text: string, mode: SendMode = "queue"): Promise<boolean> => {
+    async (
+      text: string,
+      mode: SendMode = "queue",
+      attachments?: UploadedAttachment[],
+    ): Promise<boolean> => {
       const trimmed = text.trim();
-      if (trimmed === "") return false;
+      const attached = attachments && attachments.length > 0 ? attachments : undefined;
+      if (trimmed === "" && !attached) return false;
+      const attachmentIds = attached?.map((item) => item.id);
 
       const state = useChatStore.getState();
       const steerTarget =
         mode === "steer" && state.activeStatus === "running"
           ? state.activeRequestId
           : null;
-      const clientMessageId = addOutgoing(trimmed, steerTarget !== null);
+      const clientMessageId = addOutgoing(trimmed, steerTarget !== null, attached);
 
       if (steerTarget) {
         try {
           const result = await steerRequest(steerTarget, {
             clientMessageId,
             text: trimmed,
+            ...(attachmentIds ? { attachmentIds } : {}),
           });
           // 插话加入当前 run：requestId 使用 steerId，但不占用 activeRequestId，
           // 原请求的 request.done / request.failed 仍然负责收尾。
@@ -67,7 +74,11 @@ export function useSendMessage() {
       }
 
       try {
-        const result = await sendMessage({ clientMessageId, text: trimmed });
+        const result = await sendMessage({
+          clientMessageId,
+          text: trimmed,
+          ...(attachmentIds ? { attachmentIds } : {}),
+        });
         // SSE queued/running 与 POST 响应几乎同刻到达，事件可能先落地；
         // 此时不能无条件把状态写回 queued，否则会一直显示“排队中”直到 done。
         const current = useChatStore.getState();
@@ -107,6 +118,7 @@ export function useSendMessage() {
             clientMessageId,
             text: trimmed,
             createdAt: local?.createdAt ?? Date.now(),
+            ...(attached ? { attachments: attached } : {}),
           };
           current.setQueue([
             ...current.queue.filter(
@@ -268,7 +280,7 @@ export function useRetryMessage() {
         removeOutgoing(message.outgoing.clientMessageId);
       }
       // 重试使用新的 clientMessageId，避免与失败请求混淆。
-      await send(message.text);
+      await send(message.text, "queue", message.attachments);
     },
     [removeOutgoing, send],
   );

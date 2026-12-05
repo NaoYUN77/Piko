@@ -469,7 +469,7 @@ test("promoting with nothing running starts that message immediately, ahead of o
     assert.deepEqual(order, ["start me"]);
     assert.deepEqual(
       events.filter((event) => event.event === "request.running").map((event) => event.data),
-      [{ requestId: target.row.request_id }],
+      [{ requestId: target.row.request_id, clientMessageId: "client-target" }],
     );
     assert.equal(store.get(older.row.request_id)?.status, "queued");
     assert.ok(events.some((event) => event.event === "queue.changed"));
