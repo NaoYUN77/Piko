@@ -998,3 +998,127 @@ data class UpdateReplyStyleRequest(
     val preset: String,
     val customInstructions: String = "",
 )
+
+/* ============================ memory management ============================ */
+
+@Serializable
+data class MemoryFileEntryDto(
+    val path: String = "",
+    val bytes: Long = 0,
+    val updatedAt: String = "",
+    val isCore: Boolean = false,
+)
+
+@Serializable
+data class MemoryCoreRenderDto(
+    val estimatedTokens: Int = 0,
+    val included: List<String> = emptyList(),
+    val truncatedFiles: List<String> = emptyList(),
+    val omittedFiles: List<String> = emptyList(),
+)
+
+@Serializable
+data class MemorySnapshotDto(
+    val id: String = "",
+    val actor: String = "owner",
+    val reason: String = "",
+    val at: String = "",
+    val seq: Int = 0,
+    val files: Int = 0,
+    val digest: String = "",
+)
+
+@Serializable
+data class MemoryWorkingProgressDto(
+    val id: String = "",
+    val text: String = "",
+    val status: String = "in-progress",
+)
+
+@Serializable
+data class MemoryWorkingTaskDto(
+    val status: String = "none",
+    val goal: String? = null,
+    val scope: String? = null,
+    val constraints: List<String> = emptyList(),
+    val progress: List<MemoryWorkingProgressDto> = emptyList(),
+    val blockers: List<String> = emptyList(),
+    val nextStep: String? = null,
+    val notes: String? = null,
+)
+
+@Serializable
+data class MemoryWorkingPreferenceDto(
+    val id: String = "",
+    val text: String = "",
+    val scope: String = "global",
+    val expiresAt: Long? = null,
+)
+
+@Serializable
+data class MemoryWorkingStateDto(
+    val version: Int = 1,
+    val revision: Int = 0,
+    val task: MemoryWorkingTaskDto = MemoryWorkingTaskDto(),
+    val preferences: List<MemoryWorkingPreferenceDto> = emptyList(),
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+data class MemoryOverviewResponse(
+    val enabled: Boolean = false,
+    val coreTokens: Int = 0,
+    val revision: Int = 0,
+    val files: List<MemoryFileEntryDto> = emptyList(),
+    val coreRender: MemoryCoreRenderDto? = null,
+    val working: MemoryWorkingStateDto? = null,
+    val snapshots: List<MemorySnapshotDto> = emptyList(),
+)
+
+@Serializable
+data class MemoryFileResponse(
+    val path: String = "",
+    val content: String = "",
+    val digest: String = "",
+    val bytes: Long = 0,
+)
+
+@Serializable
+data class MemoryWriteRequest(
+    val path: String,
+    val content: String,
+)
+
+@Serializable
+data class MemoryWriteResponse(
+    val file: MemoryFileResponse = MemoryFileResponse(),
+    val revision: Int = 0,
+)
+
+@Serializable
+data class MemoryDeleteResponse(
+    val ok: Boolean = false,
+    val path: String = "",
+    val revision: Int = 0,
+)
+
+@Serializable
+data class MemorySearchHitDto(
+    val path: String = "",
+    val hits: Int = 0,
+    val snippet: String = "",
+)
+
+@Serializable
+data class MemorySearchResponse(
+    val query: String = "",
+    val hits: List<MemorySearchHitDto> = emptyList(),
+)
+
+@Serializable
+data class MemoryRestoreResponse(
+    val restored: String = "",
+    val previous: String = "",
+    val files: Int = 0,
+    val revision: Int = 0,
+)

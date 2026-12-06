@@ -65,6 +65,8 @@ import {
   type ReplyStyleConfig,
   type ReplyStyleStore,
 } from "../persona/style.js";
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { MemoryFsError, type MemoryFs, type WorkingState } from "../memory/integration.js";
 
 import type { EventHub } from "./events.js";
 
@@ -148,6 +150,11 @@ export type WebServerOptions = {
   };
   readonly replyStyle?: ReplyStyleStore;
   readonly uploads?: UploadStore;
+  readonly memory?: {
+    readonly fs: MemoryFs;
+    readonly coreTokens: number;
+    readonly readWorking?: () => Promise<WorkingState | undefined>;
+  };
   readonly log?: (line: string) => void;
 };
 
@@ -1788,6 +1795,118 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
     });
     return stylePayload(config);
   });
+
+  const memory = options.memory;
+  const memoryDisabled = (reply: FastifyReply) =>
+    disabled(reply, "MEMORY_DISABLED", "记忆功能未启用");
+  const memoryReply = (error: unknown, reply: FastifyReply) => {
+    if (error instanceof MemoryFsError) {
+      const status = error.code === "invalid-path"
+        ? 400
+        : error.code === "not-found"
+          ? 404
+          : error.code === "conflict"
+            ? 409
+            : 500;
+      const code = `MEMORY_${error.code.replace(/-/g, "_").toUpperCase()}`;
+      return reply.code(status).send(errorBody(code, error.message));
+    }
+    throw error;
+  };
+
+  app.get("/api/v1/memory/overview", guarded(memoryReply, async (request) => {
+    if (memory === undefined) {
+      return {
+        enabled: false,
+        coreTokens: 0,
+        revision: 0,
+        files: [],
+        coreRender: null,
+        working: null,
+        snapshots: [],
+      };
+    }
+    const query = request.query as { snapshotLimit?: unknown };
+    const snapshotLimit = readLimit(query.snapshotLimit) ?? 30;
+    const [files, core, snapshots, working] = await Promise.all([
+      memory.fs.listFiles(),
+      memory.fs.renderCore(memory.coreTokens),
+      memory.fs.history(snapshotLimit),
+      memory.readWorking ? memory.readWorking().catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    return {
+      enabled: true,
+      coreTokens: memory.coreTokens,
+      revision: memory.fs.revision(),
+      files,
+      coreRender: {
+        estimatedTokens: core.text === "" ? 0 : estimateTextTokens(core.text),
+        included: core.included,
+        truncatedFiles: core.truncatedFiles,
+        omittedFiles: core.omittedFiles,
+      },
+      working: working ?? null,
+      snapshots,
+    };
+  }));
+
+  app.get("/api/v1/memory/file", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const query = request.query as { path?: unknown };
+    if (typeof query.path !== "string" || query.path.trim() === "") {
+      return invalidRequest(reply);
+    }
+    return await memory.fs.read(query.path.trim());
+  }));
+
+  app.put("/api/v1/memory/file", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const body = request.body as { path?: unknown; content?: unknown } | undefined;
+    if (typeof body?.path !== "string" || body.path.trim() === "" || typeof body.content !== "string") {
+      return invalidRequest(reply);
+    }
+    const file = await memory.fs.write(body.path.trim(), body.content, {
+      actor: "owner",
+      reason: "ui-edit",
+    });
+    return { file, revision: memory.fs.revision() };
+  }));
+
+  app.delete("/api/v1/memory/file", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const query = request.query as { path?: unknown };
+    if (typeof query.path !== "string" || query.path.trim() === "") {
+      return invalidRequest(reply);
+    }
+    const targetPath = query.path.trim();
+    await memory.fs.remove(targetPath, { actor: "owner", reason: "ui-delete" });
+    return { ok: true, path: targetPath, revision: memory.fs.revision() };
+  }));
+
+  app.get("/api/v1/memory/search", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const query = request.query as { q?: unknown; limit?: unknown };
+    if (typeof query.q !== "string" || query.q.trim() === "") {
+      return { query: "", hits: [] };
+    }
+    const limit = readLimit(query.limit) ?? 20;
+    const hits = await memory.fs.search(query.q.trim(), limit);
+    return { query: query.q.trim(), hits };
+  }));
+
+  app.get("/api/v1/memory/snapshots", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const query = request.query as { limit?: unknown };
+    const limit = readLimit(query.limit) ?? 40;
+    return { snapshots: await memory.fs.history(limit) };
+  }));
+
+  app.post("/api/v1/memory/snapshots/:id/restore", guarded(memoryReply, async (request, reply) => {
+    if (memory === undefined) return memoryDisabled(reply);
+    const params = request.params as { id: string };
+    const result = await memory.fs.restore(params.id);
+    return { restored: params.id, previous: result.previous, files: result.files, revision: memory.fs.revision() };
+  }));
 
   const runtime = options.runtime;
   const runtimeUnavailable = (reply: FastifyReply) =>

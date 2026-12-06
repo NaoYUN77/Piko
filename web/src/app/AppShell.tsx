@@ -7,6 +7,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3,
+  Brain,
   Link2,
   MessageCircle,
   Moon,
@@ -47,6 +48,7 @@ export function useMobileNav() {
 
 export const NAV_ITEMS = [
   { path: "/", label: "对话", shortLabel: "对话", icon: MessageCircle },
+  { path: "/memory", label: "记忆", shortLabel: "记忆", icon: Brain },
   { path: "/connectors", label: "连接器", shortLabel: "连接", icon: Link2 },
   { path: "/usage", label: "用量", shortLabel: "用量", icon: BarChart3 },
   { path: "/settings", label: "设置", shortLabel: "设置", icon: Settings },

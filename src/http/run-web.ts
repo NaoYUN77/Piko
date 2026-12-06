@@ -472,6 +472,15 @@ export async function runWebMode(
       },
       replyStyle: replyStyleStore,
       uploads,
+      ...(memoryFs === undefined
+        ? {}
+        : {
+            memory: {
+              fs: memoryFs,
+              coreTokens: config.memoryFs.coreTokens,
+              readWorking: () => agent!.readWorkingMemory(),
+            },
+          }),
     });
     await app.listen({ port: web.port, host: web.host });
     worker.start();

@@ -1298,6 +1298,7 @@ export async function openAgent(
       mcpOAuth,
       mcpManager,
       liveSnapshot: () => liveBridge?.current() ?? null,
+      readWorkingMemory: () => memory?.readWorkingState(context) ?? Promise.resolve(undefined),
       history,
       hostMessage,
       abort: () => root.abort(context),

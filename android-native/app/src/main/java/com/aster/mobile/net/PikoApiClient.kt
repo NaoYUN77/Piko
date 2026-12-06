@@ -618,5 +618,30 @@ class PikoApiClient(
         post("/api/v1/reminders/$id/cancel")
     }
 
+    /* ---------------- memory management ---------------- */
+
+    suspend fun getMemoryOverview(snapshotLimit: Int = 30): MemoryOverviewResponse =
+        decode(get("/api/v1/memory/overview?snapshotLimit=$snapshotLimit"))
+
+    suspend fun readMemoryFile(path: String): MemoryFileResponse =
+        decode(get("/api/v1/memory/file?path=${enc(path)}"))
+
+    suspend fun writeMemoryFile(path: String, content: String): MemoryWriteResponse =
+        decode(
+            put(
+                "/api/v1/memory/file",
+                PikoJson.encodeToString(MemoryWriteRequest(path = path, content = content)),
+            )
+        )
+
+    suspend fun deleteMemoryFile(path: String): MemoryDeleteResponse =
+        decode(delete("/api/v1/memory/file?path=${enc(path)}"))
+
+    suspend fun searchMemory(query: String, limit: Int = 20): MemorySearchResponse =
+        decode(get("/api/v1/memory/search?q=${enc(query)}&limit=$limit"))
+
+    suspend fun restoreMemorySnapshot(id: String): MemoryRestoreResponse =
+        decode(post("/api/v1/memory/snapshots/${enc(id)}/restore"))
+
     private fun enc(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
 }

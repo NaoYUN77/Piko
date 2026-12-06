@@ -26,6 +26,9 @@ import { Splash } from "./Splash";
 const ConnectorsPage = lazy(() =>
   import("@/features/connectors/ConnectorsPage").then((m) => ({ default: m.ConnectorsPage })),
 );
+const MemoryPage = lazy(() =>
+  import("@/features/memory/MemoryPage").then((m) => ({ default: m.MemoryPage })),
+);
 const UsagePage = lazy(() =>
   import("@/features/usage/UsagePage").then((m) => ({ default: m.UsagePage })),
 );
@@ -232,6 +235,7 @@ export function App() {
       <Routes>
         <Route element={<WorkspaceShell />}>
           <Route path="/" element={<ChatPage />} />
+          <Route path="/memory" element={<MemoryPage />} />
           <Route path="/browser" element={<LegacyBrowserRedirect />} />
           <Route path="/connectors" element={<ConnectorsPage />} />
           <Route path="/connectors/mcp" element={<ConnectorsPage />} />
