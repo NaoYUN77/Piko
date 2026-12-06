@@ -117,7 +117,7 @@ export class SqliteRoutineStore {
   constructor(path: string, options: { readonly now?: () => Date } = {}) {
     this.#db = new DatabaseSync(path);
     this.#now = options.now ?? (() => new Date());
-    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
     for (const statement of ROUTINE_SCHEMA_SQL) this.#db.exec(statement);
   }
 
@@ -203,14 +203,13 @@ export class SqliteRoutineStore {
 
   claimDue(now: Date, graceHours: number, limit = 20): readonly { readonly run: RunRow; readonly routine: RoutineRow }[] {
     const nowIso = now.toISOString();
-    const due = this.#db.prepare(`SELECT r.*, s.kind AS s_kind, s.spec AS s_spec,
-      s.next_due_at AS s_next_due_at, s.last_run_at AS s_last_run_at
-      FROM routines r JOIN routine_schedules s ON s.routine_id = r.id
-      WHERE r.status = 'active' AND s.next_due_at <= ?
-      ORDER BY s.next_due_at LIMIT ?`).all(nowIso, limit) as RoutineDbRow[];
-    if (due.length === 0) return [];
     const claimed: { run: RunRow; routine: RoutineRow }[] = [];
     withTransaction(this.#db, () => {
+      const due = this.#db.prepare(`SELECT r.*, s.kind AS s_kind, s.spec AS s_spec,
+        s.next_due_at AS s_next_due_at, s.last_run_at AS s_last_run_at
+        FROM routines r JOIN routine_schedules s ON s.routine_id = r.id
+        WHERE r.status = 'active' AND s.next_due_at <= ?
+        ORDER BY s.next_due_at LIMIT ?`).all(nowIso, limit) as RoutineDbRow[];
       for (const row of due) {
         const spec = JSON.parse(row.s_spec ?? "{}") as RoutineSchedule;
         const dueAt = row.s_next_due_at ?? nowIso;
@@ -233,6 +232,10 @@ export class SqliteRoutineStore {
           late ? "MISSED_WINDOW" : null,
           nowIso,
         );
+        if (spec.kind === "once" && late) {
+          this.#db.prepare("UPDATE routines SET status = 'stopped', updated_at = ? WHERE id = ?")
+            .run(nowIso, row.id);
+        }
         if (Number(inserted.changes) === 1 && !late) {
           const created = this.#db.prepare("SELECT * FROM routine_runs WHERE id = ?").get(Number(inserted.lastInsertRowid)) as RunDbRow;
           claimed.push({ run: run(created), routine: routine(row) });
@@ -260,7 +263,7 @@ export class SqliteRoutineStore {
 
   finish(runId: number, status: RunStatus, fields: { readonly reply?: string; readonly errorCode?: string } = {}): void {
     this.#db.prepare(`UPDATE routine_runs SET status = ?, finished_at = ?, reply = ?, error_code = ?, lease_until = NULL
-      WHERE id = ?`).run(
+      WHERE id = ? AND status IN ('queued', 'running')`).run(
       status,
       this.now().toISOString(),
       fields.reply === undefined ? null : fields.reply.slice(0, 8_000),
@@ -270,10 +273,10 @@ export class SqliteRoutineStore {
   }
 
   retry(runId: number, notBefore: Date): void {
-    this.#db.prepare(`UPDATE routine_runs SET status = 'queued', not_before = ?, started_at = NULL,
-      finished_at = NULL, lease_until = NULL, error_code = NULL WHERE id = ?`)
+    const changed = this.#db.prepare(`UPDATE routine_runs SET status = 'queued', not_before = ?, started_at = NULL,
+      finished_at = NULL, lease_until = NULL, error_code = NULL WHERE id = ? AND status = 'running'`)
       .run(notBefore.toISOString(), runId);
-    this.wake();
+    if (Number(changed.changes) === 1) this.wake();
   }
 
   markSuccess(routineId: number): void {
@@ -292,12 +295,19 @@ export class SqliteRoutineStore {
     const nowIso = this.now().toISOString();
     let recovered = 0;
     withTransaction(this.#db, () => {
-      const rows = this.#db.prepare("SELECT id, routine_id FROM routine_runs WHERE status = 'running'").all() as { id: number; routine_id: number }[];
+      const rows = this.#db.prepare(`SELECT rr.id, rr.routine_id, rs.kind AS schedule_kind
+        FROM routine_runs rr
+        LEFT JOIN routine_schedules rs ON rs.routine_id = rr.routine_id
+        WHERE rr.status = 'running'`).all() as { id: number; routine_id: number; schedule_kind: string | null }[];
       for (const row of rows) {
         this.#db.prepare(`UPDATE routine_runs SET status = 'failed', finished_at = ?, error_code = 'PROCESS_INTERRUPTED',
           lease_until = NULL WHERE id = ?`).run(nowIso, row.id);
         this.#db.prepare("UPDATE routines SET consecutive_failures = consecutive_failures + 1, last_error = 'PROCESS_INTERRUPTED' WHERE id = ?")
           .run(row.routine_id);
+        if (row.schedule_kind === "once") {
+          this.#db.prepare("UPDATE routines SET status = 'stopped', updated_at = ? WHERE id = ?")
+            .run(nowIso, row.routine_id);
+        }
         recovered += 1;
       }
     });

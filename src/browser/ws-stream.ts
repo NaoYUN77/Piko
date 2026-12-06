@@ -282,11 +282,11 @@ export function acceptWebSocketUpgrade(
   socket.on("data", (chunk: Buffer) => {
     if (closed) return;
     recvBuffer = recvBuffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([recvBuffer, chunk]);
-    if (recvBuffer.length > maxIncomingBytes * 2) {
+    processBuffer();
+    if (!closed && recvBuffer.length > maxIncomingBytes * 2) {
       conn.close(1009);
       return;
     }
-    processBuffer();
   });
   socket.on("drain", () => {
     if (!closed) conn.onDrain?.();
@@ -297,7 +297,9 @@ export function acceptWebSocketUpgrade(
 
   if (head.length > 0) {
     recvBuffer = Buffer.from(head);
-    processBuffer();
+    queueMicrotask(() => {
+      if (!closed && recvBuffer.length > 0) processBuffer();
+    });
   }
 
   return conn;

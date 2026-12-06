@@ -16,6 +16,7 @@ import { SqliteResourceLeaseStore } from "./resource-leases.js";
 import { SqliteToolReceiptStore } from "./tool-receipts.js";
 import {
   ArtifactStore,
+  assertSafeSegment,
   CheckpointStore,
   OneShotRunner,
   SqliteTriggerRuleStore,
@@ -144,6 +145,7 @@ export class RuntimeHost {
   readonly #runs = new Map<string, Promise<RunExitEnvelope>>();
   readonly #reaper: ReturnType<typeof setInterval> | undefined;
   #closed = false;
+  #closePromise: Promise<void> | undefined;
 
   constructor(options: RuntimeHostOptions) {
     this.#options = options;
@@ -392,8 +394,10 @@ export class RuntimeHost {
     name: string,
     options: { offsetLines?: number; maxLines?: number; maxChars?: number } = {},
   ): ArtifactSlice {
+    const safeRunDir = this.artifacts.runDir(runId);
+    const safeName = assertSafeSegment(name, "name");
     return this.artifacts.readArtifactSlice(
-      join(this.artifacts.runsRoot, runId, "artifacts", name),
+      join(safeRunDir, "artifacts", safeName),
       options,
     );
   }
@@ -491,25 +495,28 @@ export class RuntimeHost {
     return this.triggerRules.deleteRule(ruleId);
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
+  close(): Promise<void> {
+    if (this.#closePromise !== undefined) return this.#closePromise;
     this.#closed = true;
-    if (this.#reaper !== undefined) clearInterval(this.#reaper);
-    const active = this.runner.activeRuns().map((run) => run.runId);
-    if (active.length > 0) {
-      const settled = await Promise.all(
-        active.map((runId) => this.runner.cancelRun(runId, "host shutdown")),
-      );
-      for (const [index, envelope] of settled.entries()) {
-        if (envelope === undefined) {
-          this.#log(`runtime close: run ${active[index]} settled before cancel landed`);
+    this.#closePromise = (async () => {
+      if (this.#reaper !== undefined) clearInterval(this.#reaper);
+      const active = this.runner.activeRuns().map((run) => run.runId);
+      if (active.length > 0) {
+        const settled = await Promise.all(
+          active.map((runId) => this.runner.cancelRun(runId, "host shutdown")),
+        );
+        for (const [index, envelope] of settled.entries()) {
+          if (envelope === undefined) {
+            this.#log(`runtime close: run ${active[index]} settled before cancel landed`);
+          }
         }
       }
-    }
-    this.events.close();
-    this.leases.close();
-    this.receipts.close();
-    this.triggerRules.close();
+      this.events.close();
+      this.leases.close();
+      this.receipts.close();
+      this.triggerRules.close();
+    })();
+    return this.#closePromise;
   }
 
   #runDirs(): string[] {

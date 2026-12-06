@@ -165,7 +165,12 @@ export class ReminderStore {
   }
 
   private notify(): void {
-    for (const listener of [...this.#listeners]) listener();
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
   }
 
   create(input: CreateReminderInput): CreateReminderResult {
@@ -251,9 +256,14 @@ export class ReminderStore {
   }
 
   claimDue(nowIso = this.#now().toISOString(), limit = CLAIM_BATCH): Reminder[] {
+    const parsed = Date.parse(nowIso);
+    if (Number.isNaN(parsed)) {
+      throw new ReminderError("REMINDER_TIME_INVALID", "nowIso must be a valid timestamp");
+    }
+    const at = new Date(parsed).toISOString();
     return withTransaction(this.#db, () => {
       const due = this.#db.prepare(`SELECT id FROM reminders
-        WHERE status = 'pending' AND dueAt <= ? ORDER BY dueAt, id LIMIT ?`).all(nowIso, limit) as { id: number }[];
+        WHERE status = 'pending' AND dueAt <= ? ORDER BY dueAt, id LIMIT ?`).all(at, limit) as { id: number }[];
       const claim = this.#db.prepare("UPDATE reminders SET status = 'queued' WHERE id = ? AND status = 'pending'");
       for (const { id } of due) claim.run(id);
       return (this.#db.prepare("SELECT * FROM reminders WHERE status = 'queued' ORDER BY dueAt, id LIMIT ?")

@@ -374,8 +374,12 @@ class DirectoryMemoryFs implements MemoryFs {
     if (typeof path !== "string" || path.trim() === "") {
       throw new MemoryFsError("invalid-path", "path must be a non-empty relative path");
     }
-    const bytes = await readTreeFile(this.#root!, path);
-    return { path, content: decodeUtf8(bytes, path), digest: sha256(bytes), bytes: bytes.byteLength };
+    const relative = safeRelativePath(path.trim());
+    if (relative.split("/").some((segment) => segment.startsWith("."))) {
+      throw new MemoryFsError("invalid-path", `${relative} cannot reference hidden paths`);
+    }
+    const bytes = await readTreeFile(this.#root!, relative);
+    return { path: relative, content: decodeUtf8(bytes, relative), digest: sha256(bytes), bytes: bytes.byteLength };
   }
 
   async write(

@@ -17,7 +17,7 @@ function skipName(name: string): boolean {
 }
 
 export function safeRelativePath(path: string): string {
-  if (path === "" || isAbsolute(path) || path.includes("\\")) {
+  if (path === "" || path.includes("\0") || /^[A-Za-z]:/.test(path) || isAbsolute(path) || path.includes("\\")) {
     throw new MemoryFsError("invalid-path", `${path} is not a relative memory path`);
   }
   const segments = path.split("/");
