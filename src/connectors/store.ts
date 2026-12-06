@@ -612,16 +612,4 @@ export class ConnectorStore {
     this.#closed = true;
     this.#db.close();
   }
-
-  private transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
-  }
 }

@@ -397,11 +397,16 @@ class DirectoryMemoryFs implements MemoryFs {
       throw new MemoryFsError("invalid-path", `file exceeds ${MEMORY_LIMITS.maxFileBytes} bytes limit`);
     }
     return this.#serialize(async () => {
-      const live = await scanTree(this.#root!);
       const nextDigest = sha256(encoded);
-      if (live.get(relative) === nextDigest) {
-        return { path: relative, content, digest: nextDigest, bytes: encoded.byteLength };
+      try {
+        const currentBytes = await readTreeFile(this.#root!, relative);
+        if (sha256(currentBytes) === nextDigest) {
+          return { path: relative, content, digest: nextDigest, bytes: encoded.byteLength };
+        }
+      } catch (error) {
+        if (!(error instanceof MemoryFsError && error.code === "not-found")) throw error;
       }
+      const live = await scanTree(this.#root!);
       const latest = await this.#latest();
       if (latest === null || latest.digest !== treeDigest(live)) {
         await this.#capture(options.actor ?? "owner", options.reason ?? "ui-edit", live);

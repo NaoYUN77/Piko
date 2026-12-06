@@ -277,16 +277,4 @@ export class SqliteToolReceiptStore {
     if (receipt === undefined) throw new RuntimeError("RECEIPT_NOT_FOUND", "receipt does not exist");
     return receipt;
   }
-
-  #transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
-  }
 }

@@ -4,7 +4,7 @@ import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, type Extension, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import type { DeliveryChannel } from "./channel.js";
 import { toolText, toolFailure as failureResult, toolAttempt } from "./tool-results.js";
-import { withTransaction } from "./sqlite.js";
+import { STORE_PRAGMAS, withTransaction } from "./sqlite.js";
 import { abortableSleep } from "./sleep.js";
 import { errorCode, ReminderError } from "./errors.js";
 
@@ -138,7 +138,7 @@ export class ReminderStore {
     this.#now = options.now ?? (() => new Date());
     this.#limits = options.limits ?? REMINDER_LIMITS;
     this.#db.exec(`
-      PRAGMA journal_mode = WAL;
+      ${STORE_PRAGMAS}
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS reminders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -143,6 +143,7 @@ export class RuntimeHost {
   readonly #router: EventRouter;
   readonly #log: (line: string) => void;
   readonly #runs = new Map<string, Promise<RunExitEnvelope>>();
+  readonly #checkpointCache = new Map<string, { readonly mtimeMs: number; readonly checkpoint: ApprovalCheckpoint | undefined }>();
   readonly #reaper: ReturnType<typeof setInterval> | undefined;
   #closed = false;
   #closePromise: Promise<void> | undefined;
@@ -410,11 +411,32 @@ export class RuntimeHost {
     return this.artifacts.isInsideRuns(resolve(this.artifacts.workspaceDir, path));
   }
 
+  #readCheckpointCached(runId: string, path: string): ApprovalCheckpoint | undefined {
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(path).mtimeMs;
+    } catch {
+      this.#checkpointCache.delete(runId);
+      return undefined;
+    }
+    const cached = this.#checkpointCache.get(runId);
+    if (cached !== undefined && cached.mtimeMs === mtimeMs) {
+      return cached.checkpoint;
+    }
+    const checkpoint = this.#readCheckpoint(path);
+    if (this.#checkpointCache.size > RUN_TRACK_LIMIT) {
+      const oldest = this.#checkpointCache.keys().next().value;
+      if (oldest !== undefined) this.#checkpointCache.delete(oldest);
+    }
+    this.#checkpointCache.set(runId, { mtimeMs, checkpoint });
+    return checkpoint;
+  }
+
   pendingApprovals(): PendingApproval[] {
     const out: PendingApproval[] = [];
     for (const runId of this.#runDirs()) {
       const path = this.checkpoints.checkpointPath(runId);
-      const checkpoint = this.#readCheckpoint(path);
+      const checkpoint = this.#readCheckpointCached(runId, path);
       if (checkpoint === undefined || checkpoint.consumedAt !== null) continue;
       out.push({
         approvalId: checkpoint.approvalId,
@@ -430,15 +452,19 @@ export class RuntimeHost {
   }
 
   listRuns(limit = 50): RunDirectoryEntry[] {
-    const rows: RunDirectoryEntry[] = [];
+    const candidates: { runId: string; dir: string; updatedAtMs: number }[] = [];
     for (const runId of this.#runDirs()) {
       const dir = this.artifacts.runDir(runId);
-      let updatedAtMs = 0;
       try {
-        updatedAtMs = statSync(dir).mtimeMs;
+        candidates.push({ runId, dir, updatedAtMs: statSync(dir).mtimeMs });
       } catch {
         continue;
       }
+    }
+    candidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    const wanted = candidates.slice(0, Math.max(1, limit));
+    const rows: RunDirectoryEntry[] = [];
+    for (const { runId, dir, updatedAtMs } of wanted) {
       const artifacts: { name: string; bytes: number }[] = [];
       try {
         for (const name of readdirSync(join(dir, "artifacts"))) {
@@ -449,7 +475,7 @@ export class RuntimeHost {
         }
       } catch {
       }
-      const checkpoint = this.#readCheckpoint(this.checkpoints.checkpointPath(runId));
+      const checkpoint = this.#readCheckpointCached(runId, this.checkpoints.checkpointPath(runId));
       rows.push({
         runId,
         updatedAtMs,
@@ -459,7 +485,7 @@ export class RuntimeHost {
           : { checkpoint: { consumed: checkpoint.consumedAt !== null, approvalId: checkpoint.approvalId } }),
       });
     }
-    return rows.sort((a, b) => b.updatedAtMs - a.updatedAtMs).slice(0, Math.max(1, limit));
+    return rows;
   }
 
   overview(): RuntimeOverview {

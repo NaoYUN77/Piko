@@ -97,9 +97,23 @@ export function acceptWebSocketUpgrade(
 
   let closed = false;
   let recvBuffer: Buffer = Buffer.alloc(0);
+  let recvQueue: Buffer[] = [];
+  let recvQueuedBytes = 0;
+  let expectedFrameBytes = 2;
   let fragmentedOpcode: number | null = null;
   let fragmentedChunks: Buffer[] = [];
   let fragmentedBytes = 0;
+
+  function flushRecvQueue(): void {
+    if (recvQueue.length === 0) return;
+    if (recvBuffer.length === 0) {
+      recvBuffer = recvQueue.length === 1 ? recvQueue[0]! : Buffer.concat(recvQueue, recvQueuedBytes);
+    } else {
+      recvBuffer = Buffer.concat([recvBuffer, ...recvQueue], recvBuffer.length + recvQueuedBytes);
+    }
+    recvQueue = [];
+    recvQueuedBytes = 0;
+  }
 
   const conn: WsConnection = {
     sendBinary(payload: Buffer): boolean {
@@ -180,6 +194,7 @@ export function acceptWebSocketUpgrade(
   }
 
   function processBuffer(): void {
+    flushRecvQueue();
     while (recvBuffer.length >= 2) {
       const byte0 = recvBuffer[0]!;
       const byte1 = recvBuffer[1]!;
@@ -190,11 +205,17 @@ export function acceptWebSocketUpgrade(
       let offset = 2;
 
       if (payloadLen === 126) {
-        if (recvBuffer.length < 4) return;
+        if (recvBuffer.length < 4) {
+          expectedFrameBytes = 4;
+          return;
+        }
         payloadLen = recvBuffer.readUInt16BE(2);
         offset = 4;
       } else if (payloadLen === 127) {
-        if (recvBuffer.length < 10) return;
+        if (recvBuffer.length < 10) {
+          expectedFrameBytes = 10;
+          return;
+        }
         const bigLen = recvBuffer.readBigUInt64BE(2);
         if (bigLen > BigInt(maxIncomingBytes)) {
           conn.close(1009);
@@ -211,7 +232,11 @@ export function acceptWebSocketUpgrade(
 
       const maskBytes = masked ? 4 : 0;
       const totalLength = offset + maskBytes + payloadLen;
-      if (recvBuffer.length < totalLength) return;
+      if (recvBuffer.length < totalLength) {
+        expectedFrameBytes = totalLength;
+        return;
+      }
+      expectedFrameBytes = 2;
 
       const payload = Buffer.allocUnsafe(payloadLen);
       if (masked) {
@@ -281,9 +306,15 @@ export function acceptWebSocketUpgrade(
 
   socket.on("data", (chunk: Buffer) => {
     if (closed) return;
-    recvBuffer = recvBuffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([recvBuffer, chunk]);
-    processBuffer();
-    if (!closed && recvBuffer.length > maxIncomingBytes * 2) {
+    if (chunk.length > 0) {
+      recvQueue.push(chunk);
+      recvQueuedBytes += chunk.length;
+    }
+    const totalPending = recvBuffer.length + recvQueuedBytes;
+    if (totalPending >= expectedFrameBytes) {
+      processBuffer();
+    }
+    if (!closed && recvBuffer.length + recvQueuedBytes > maxIncomingBytes * 2) {
       conn.close(1009);
       return;
     }
