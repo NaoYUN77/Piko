@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import RFB from "@novnc/novnc";
+import type RFB from "@novnc/novnc";
 import { RefreshCw } from "lucide-react";
 import { browserVncWsUrl } from "@/api/browser";
 import { getApiConfig } from "@/api/client";
@@ -68,76 +68,97 @@ export function BrowserVncViewport({
       const url = browserVncWsUrl(getApiConfig().baseUrl);
       setConnState(autoRetries > 0 ? "reconnecting" : "connecting");
 
-      let rfb: RFB;
-      try {
-        rfb = new RFB(container, url, { wsProtocols: ["binary"], shared: true });
-      } catch (err) {
-        setConnState("error");
-        setErrorDetail(err instanceof Error ? err.message : "VNC 初始化失败");
-        return;
-      }
+      void import("@novnc/novnc")
+        .then(({ default: RfbCtor }) => {
+          if (disposed) return;
+          let rfb: RFB;
+          try {
+            rfb = new RfbCtor(container, url, { wsProtocols: ["binary"], shared: true });
+          } catch (err) {
+            setConnState("error");
+            setErrorDetail(err instanceof Error ? err.message : "VNC 初始化失败");
+            return;
+          }
 
-      rfb.scaleViewport = true;
-      rfb.resizeSession = resizeSession;
-      rfb.clipViewport = false;
-      rfb.dragViewport = false;
-      rfb.showDotCursor = true;
-      rfb.focusOnClick = true;
-      rfb.qualityLevel = 8;
-      rfb.compressionLevel = 2;
-      rfb.background = "#0b0b0d";
-      rfb.viewOnly = !interactiveRef.current;
-      rfbRef.current = rfb;
+          rfb.scaleViewport = true;
+          rfb.resizeSession = resizeSession;
+          rfb.clipViewport = false;
+          rfb.dragViewport = false;
+          rfb.showDotCursor = true;
+          rfb.focusOnClick = true;
+          rfb.qualityLevel = 8;
+          rfb.compressionLevel = 2;
+          rfb.background = "#0b0b0d";
+          rfb.viewOnly = !interactiveRef.current;
+          rfbRef.current = rfb;
 
-      rfb.addEventListener("connect", () => {
-        if (disposed) return;
-        autoRetries = 0;
-        setConnState("connected");
-        setErrorDetail("");
-        onReadyApi?.({
-          pasteText: (text: string) => {
-            rfbRef.current?.clipboardPasteFrom(text);
-          },
-          focus: () => {
-            rfbRef.current?.focus();
-          },
+          rfb.addEventListener("connect", () => {
+            if (disposed) return;
+            autoRetries = 0;
+            setConnState("connected");
+            setErrorDetail("");
+            onReadyApi?.({
+              pasteText: (text: string) => {
+                rfbRef.current?.clipboardPasteFrom(text);
+              },
+              focus: () => {
+                rfbRef.current?.focus();
+              },
+            });
+            if (interactiveRef.current) {
+              rfb.focus();
+            }
+          });
+
+          rfb.addEventListener("clipboard", (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string }>).detail;
+            if (detail?.text && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(detail.text).catch(() => undefined);
+            }
+          });
+
+          rfb.addEventListener("disconnect", (event: Event) => {
+            if (disposed) return;
+            onReadyApi?.(null);
+            const clean = Boolean((event as CustomEvent<{ clean?: boolean }>).detail?.clean);
+            if (clean) {
+              setConnState("error");
+              setErrorDetail("VNC 会话已断开");
+              return;
+            }
+            if (autoRetries < MAX_AUTO_RETRIES) {
+              autoRetries += 1;
+              setConnState("reconnecting");
+              retryTimer = window.setTimeout(connect, 1200 * autoRetries);
+            } else {
+              setConnState("error");
+              setErrorDetail("无法连接到云端 VNC（浏览器可能正在启动或未启用 TigerVNC）");
+            }
+          });
+        })
+        .catch((err) => {
+          if (disposed) return;
+          setConnState("error");
+          setErrorDetail(err instanceof Error ? err.message : "VNC 模块加载失败");
         });
-        if (interactiveRef.current) {
-          rfb.focus();
-        }
-      });
-
-      rfb.addEventListener("clipboard", (event: Event) => {
-        const detail = (event as CustomEvent<{ text?: string }>).detail;
-        if (detail?.text && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(detail.text).catch(() => undefined);
-        }
-      });
-
-      rfb.addEventListener("disconnect", (event: Event) => {
-        if (disposed) return;
-        onReadyApi?.(null);
-        const clean = Boolean((event as CustomEvent<{ clean?: boolean }>).detail?.clean);
-        if (clean) {
-          setConnState("error");
-          setErrorDetail("VNC 会话已断开");
-          return;
-        }
-        if (autoRetries < MAX_AUTO_RETRIES) {
-          autoRetries += 1;
-          setConnState("reconnecting");
-          retryTimer = window.setTimeout(connect, 1200 * autoRetries);
-        } else {
-          setConnState("error");
-          setErrorDetail("无法连接到云端 VNC（浏览器可能正在启动或未启用 TigerVNC）");
-        }
-      });
     };
 
     connect();
 
+    // Ensure noVNC recomputes canvas scale whenever the flex/WebView container settles or resizes.
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        if (!disposed && rfbRef.current) {
+          window.dispatchEvent(new Event("resize"));
+        }
+      });
+      ro.observe(container);
+    }
+
     return () => {
       disposed = true;
+      ro?.disconnect();
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       onReadyApi?.(null);
       const current = rfbRef.current;
@@ -163,7 +184,7 @@ export function BrowserVncViewport({
       {/* noVNC canvas mount target */}
       <div
         ref={hostRef}
-        className="h-full w-full overflow-hidden [&>div]:!h-full [&>div]:!w-full [&_canvas]:!outline-none"
+        className="absolute inset-0 overflow-hidden [&>div]:!h-full [&>div]:!w-full [&_canvas]:!outline-none"
       />
 
       {/* View-only subtle indicator while agent is driving */}

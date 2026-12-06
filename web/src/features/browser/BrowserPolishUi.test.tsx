@@ -196,8 +196,8 @@ describe("按需浏览器窗口 · 极简 4 入口导航 · 首帧防黑屏回�
     vi.unstubAllGlobals();
   });
 
-  it("AppShell 恢复极简 4 入口导航（对话 / 连接 / 用量 / 设置），无常驻浏览器入口", () => {
-    expect(NAV_ITEMS.map((item) => item.shortLabel)).toEqual(["对话", "连接", "用量", "设置"]);
+  it("AppShell 保留极简 5 入口导航（对话 / 记忆 / 连接 / 用量 / 设置），无常驻浏览器入口", () => {
+    expect(NAV_ITEMS.map((item) => item.shortLabel)).toEqual(["对话", "记忆", "连接", "用量", "设置"]);
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/"]}>
         <AppShell>
@@ -206,6 +206,7 @@ describe("按需浏览器窗口 · 极简 4 入口导航 · 首帧防黑屏回�
       </MemoryRouter>,
     );
     expect(html).toContain("对话");
+    expect(html).toContain("记忆");
     expect(html).toContain("连接");
     expect(html).toContain("用量");
     expect(html).toContain("设置");
@@ -260,14 +261,23 @@ describe("按需浏览器窗口 · 极简 4 入口导航 · 首帧防黑屏回�
 
     expect(html).toContain('data-browser-window-modal="true"');
     expect(html).toContain("实时浏览器");
+    expect(html).toContain("VNC");
+    expect(html).toContain("截帧");
     expect(html).toContain("人工接管");
     expect(html).toContain("截图发到对话");
     expect(html).toContain("清空登录态");
     expect(html).toContain("关闭浏览器");
-    expect(html).toContain("采购平台 — 订单中心");
-    expect(html).toContain("https://portal.example.com/orders/verify");
-    expect(html).toContain("CDP Live");
     expect(html).not.toContain("操作步骤流");
+
+    // 降级到截帧模式（vncAvailable=false）时完整展示 CDP Live 视口与地址栏
+    useBrowserStore.setState({ status: sampleStatus({ vncAvailable: false }), windowOpen: true });
+    slots.length = 0;
+    cursor = 0;
+    const fallbackHtml = renderToStaticMarkup(<BrowserWindowModal />);
+    expect(fallbackHtml).toContain("采购平台 — 订单中心");
+    expect(fallbackHtml).toContain("https://portal.example.com/orders/verify");
+    expect(fallbackHtml).toContain("CDP Live");
+    useBrowserStore.setState({ status: sampleStatus(), windowOpen: true });
 
     const closeBtn = rendered.find((e) => e.type === "button" && /关闭浏览器/.test(textOf(e.props.children)));
     expect(closeBtn).toBeTruthy();

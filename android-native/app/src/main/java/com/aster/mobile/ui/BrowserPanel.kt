@@ -2,6 +2,10 @@ package com.aster.mobile.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -790,8 +794,8 @@ fun BrowserWindowSheet(
                 )
             }
 
-            // Remote keyboard bar — type into the page / Backspace / Enter (VNC handles keyboard natively via canvas/toolbar).
-            if (interactive && !useVnc) {
+            // Remote keyboard bar — lets mobile users send IME/Chinese text, Backspace, Enter in both VNC and screencast modes.
+            if (interactive) {
                 RemoteKeyboardBar(vm)
             } else {
                 Spacer(
@@ -867,31 +871,51 @@ private fun VncWebViewStage(
     interactive: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val targetUrl = remember(baseUrl, interactive) {
-        val cleanBase = baseUrl.trimEnd('/')
+    val cleanBase = remember(baseUrl) { baseUrl.trimEnd('/') }
+    val initialUrl = remember(cleanBase) {
         "$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}"
     }
     AndroidView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
                 setBackgroundColor(AndroidColor.parseColor("#0B0B0D"))
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
                 settings.builtInZoomControls = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 webViewClient = WebViewClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                        Log.d("PikoVnc", "[${msg.messageLevel()}] ${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})")
+                        return true
+                    }
+                }
                 isFocusable = true
                 isFocusableInTouchMode = true
-                loadUrl(targetUrl)
+                tag = cleanBase
+                loadUrl(initialUrl)
             }
         },
         update = { webView ->
-            if (webView.url != targetUrl) {
-                webView.loadUrl(targetUrl)
+            if (webView.tag != cleanBase) {
+                webView.tag = cleanBase
+                webView.loadUrl("$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}")
+            } else {
+                webView.evaluateJavascript(
+                    "window.__pikoSetVncInteractive && window.__pikoSetVncInteractive($interactive);",
+                    null,
+                )
             }
+        },
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.destroy()
         },
     )
 }

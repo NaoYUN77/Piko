@@ -64,24 +64,7 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
       if (event.key === "Escape") onMinimize();
     };
     window.addEventListener("keydown", onKeyDown);
-    const handlePasteClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        toast.info("剪贴板为空");
-        return;
-      }
-      vncApiRef.current?.pasteText(text);
-      vncApiRef.current?.focus();
-      toast.success("已同步剪贴板到远程浏览器（Ctrl+V 粘贴）");
-    } catch {
-      toast.error("浏览器未授予剪贴板读取权限");
-    }
-  };
-
-  const vncInteractive = mode !== "agent_running";
-
-  return () => window.removeEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [onMinimize]);
 
   const connected = status?.connected === true;
@@ -190,7 +173,7 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
       }}
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] md:items-center md:p-6"
     >
-      <div className="flex h-[94dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-stage text-foreground shadow-2xl safe-bottom md:h-[min(88vh,860px)] md:w-[min(94vw,1220px)] md:rounded-2xl md:border">
+      <div className="flex h-[94%] w-full max-w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-stage text-foreground shadow-2xl safe-bottom md:h-[min(88vh,860px)] md:w-[min(94vw,1220px)] md:rounded-2xl md:border">
         {/* Mobile sheet drag cue */}
         <div className="flex justify-center pt-2 pb-0.5 md:hidden" aria-hidden>
           <span className="h-1 w-9 rounded-full bg-border" />
