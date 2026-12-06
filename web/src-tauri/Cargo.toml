@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.6.3"
+version = "0.6.9"
 description = "Piko desktop client"
 authors = ["Aster"]
 license = "AGPL-3.0-only"
