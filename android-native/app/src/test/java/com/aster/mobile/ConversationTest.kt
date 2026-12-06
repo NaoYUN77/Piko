@@ -1,6 +1,8 @@
 package com.aster.mobile
 
+import com.aster.mobile.net.LiveStreamSnapshot
 import com.aster.mobile.net.QueuedRequest
+import com.aster.mobile.net.ServerEvent
 import com.aster.mobile.net.UiMessage
 import com.aster.mobile.state.Conversation
 import com.aster.mobile.state.OutgoingMessage
@@ -140,5 +142,24 @@ class ConversationTest {
         )
         assertEquals(1, claimedEmptyQueue.size)
         assertEquals("missing race", claimedEmptyQueue[0].text)
+    }
+
+    @Test
+    fun `resolveSnapshotLive preserves in-flight thinking and clears stale live when idle`() {
+        val activeRunning = ServerEvent.ActiveRequest(requestId = "r1", status = "running", clientMessageId = "c1")
+
+        // Server still running + live thinking snapshot present -> keep exact live snapshot
+        val withThinking = LiveStreamSnapshot(running = true, thinking = "analyzing X trends...")
+        assertEquals(withThinking, Conversation.resolveSnapshotLive(activeRunning, withThinking))
+
+        // Server still running but snapshot.live is null/idle -> synthesize running placeholder
+        val placeholder = Conversation.resolveSnapshotLive(activeRunning, null)
+        assertTrue(placeholder?.running == true)
+        val fromIdleLive = Conversation.resolveSnapshotLive(activeRunning, LiveStreamSnapshot(running = false))
+        assertTrue(fromIdleLive?.running == true)
+
+        // Server finished in background (activeRequest == null, live == null/idle) -> clear live
+        assertEquals(null, Conversation.resolveSnapshotLive(null, null))
+        assertEquals(null, Conversation.resolveSnapshotLive(null, LiveStreamSnapshot(running = false)))
     }
 }

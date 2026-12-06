@@ -124,6 +124,12 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
     private var historyJob: Job? = null
     private var foregroundRecoveryJob: Job? = null
 
+    @Volatile
+    private var wasBackgrounded: Boolean = false
+
+    @Volatile
+    private var hasReceivedSnapshot: Boolean = false
+
     /**
      * Cursor snapshot taken at (re)subscribe time. Frames arriving with
      * `id <= sseResumeCursor` are server replays of events that already fired —
@@ -307,13 +313,21 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         refreshAll()
     }
 
+    /** Called from MainActivity.onPause() so the next foreground resume forces fresh SSE + history sync. */
+    fun onAppBackground() {
+        wasBackgrounded = true
+    }
+
     /**
      * Called from MainActivity.onResume(). Evicts half-open pooled sockets immediately,
      * checks whether EasyTier moved to a new port or needs revival, wakes foreground SSE,
-     * and ONLY THEN bumps [UiState.foregroundResumeEpoch] so dependent screens refresh
-     * over a verified live tunnel.
+     * syncs missed chat history/queue/approvals (since AsterKeepAliveService advances the
+     * shared SSE cursor while backgrounded), and ONLY THEN bumps [UiState.foregroundResumeEpoch]
+     * so dependent screens refresh over a verified live tunnel.
      */
     fun onAppForeground() {
+        val returningFromBackground = wasBackgrounded
+        wasBackgrounded = false
         api?.evictIdleConnections()
         val s = _ui.value
         val shouldRecover = s.connection == ConnectionState.CONNECTED ||
@@ -323,11 +337,13 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         foregroundRecoveryJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 // 1. Sync baseUrl if AsterKeepAliveService restarted EasyTier on a new local port.
+                var baseUrlChanged = false
                 val storedBase = AsterKeepAliveService.baseUrlFromPreferences(app).trim().trimEnd('/')
                 val currentClient = api
                 if (storedBase.isNotBlank() && currentClient != null &&
                     storedBase != currentClient.baseUrl.trimEnd('/')
                 ) {
+                    baseUrlChanged = true
                     currentClient.baseUrl = storedBase
                     currentClient.evictIdleConnections()
                     update {
@@ -358,6 +374,7 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                             } else {
                                 api = PikoApiClient(healedUrl)
                             }
+                            baseUrlChanged = true
                             keepAlivePrefs.edit().putString(KEY_BASE_URL, healedUrl).apply()
                             update {
                                 it.copy(
@@ -369,19 +386,32 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                // 3. Advance replay cursor from prefs and nudge foreground SSE immediately.
+                // 3. Advance replay cursor from prefs and force-reconnect SSE when returning
+                // from background (Android/OEM ROMs freeze idle sockets in <20s, and keep-alive
+                // may have advanced KEY_LAST_EVENT_ID past request.done while backgrounded).
                 val latestCursor = AsterKeepAliveService.lastEventIdFromPreferences(app)
                 if (latestCursor > sseResumeCursor) {
                     sseResumeCursor = latestCursor
                 }
-                sse?.nudgeReconnect()
-                // Silently refresh live 「连接」 slices over the verified tunnel (SWR — never blanks UI).
-                refreshConnectors()
-                refreshMcpServers()
-                refreshSkills()
-                refreshSavedSecrets()
+                val forceReconnect = returningFromBackground || !healthy || baseUrlChanged
+                sse?.nudgeReconnect(force = forceReconnect)
+
+                // 4. Refresh chat history + operational slices on Main so replies that completed
+                // in background (already past the shared SSE cursor) appear immediately.
+                withContext(Dispatchers.Main) {
+                    refreshHistory()
+                    refreshQueue()
+                    refreshApprovals()
+                    refreshPendingSecrets()
+                    refreshBrowserStatus()
+                    refreshAutomations()
+                    refreshConnectors()
+                    refreshMcpServers()
+                    refreshSkills()
+                    refreshSavedSecrets()
+                }
             } finally {
-                // 4. Signal foreground screens (e.g. 连接) only after recovery has completed.
+                // 5. Signal foreground screens (e.g. 连接) only after recovery has completed.
                 update { it.copy(foregroundResumeEpoch = it.foregroundResumeEpoch + 1) }
             }
         }
@@ -448,13 +478,16 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
         }
         when (ev) {
             is ServerEvent.Snapshot -> {
+                val isReconnect = hasReceivedSnapshot
+                hasReceivedSnapshot = true
+                val resolvedLive = Conversation.resolveSnapshotLive(ev.activeRequest, ev.live)
                 update { s ->
                     s.copy(
                         activeRequestId = ev.activeRequest?.requestId,
                         activeStatus = ev.activeRequest?.status,
                         queue = ev.queue ?: s.queue,
                         approvals = ev.pendingApprovals ?: s.approvals,
-                        live = ev.live ?: s.live,
+                        live = resolvedLive,
                         browser = ev.browser ?: s.browser,
                         pendingSecrets = ev.pendingSecretInjections ?: s.pendingSecrets,
                         subagents = ev.activeSubagents ?: s.subagents,
@@ -474,6 +507,11 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 ev.browser?.pendingHandoff?.let { h -> update { it.copy(handoff = h) } }
                 emitMessages()
+                // On any SSE reconnect, pull authoritative history so replies finished during
+                // a disconnect or background keep-alive gap always surface in the chat list.
+                if (isReconnect) {
+                    refreshHistory()
+                }
             }
             is ServerEvent.QueueChanged -> {
                 val reconciled = Conversation.reconcileWithQueue(outgoing.values.toList(), ev.items)
@@ -512,6 +550,7 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                     s.copy(
                         activeRequestId = ev.requestId,
                         activeStatus = "running",
+                        live = s.live ?: LiveStreamSnapshot(running = true),
                         queue = s.queue.filterNot {
                             it.requestId == ev.requestId ||
                                 (ev.clientMessageId != null && it.clientMessageId == ev.clientMessageId)
@@ -559,7 +598,12 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                 mergeDoneMessage(ev.message)
                 refreshHistory()
             }
-            is ServerEvent.LiveStream -> update { it.copy(live = ev.live) }
+            is ServerEvent.LiveStream -> update { s ->
+                val normalized = Conversation.normalizeLiveEvent(ev.live)
+                s.copy(
+                    live = normalized ?: if (s.activeStatus == "running") LiveStreamSnapshot(running = true) else null,
+                )
+            }
             is ServerEvent.ModelChanged -> update { s ->
                 s.copy(models = s.models?.copy(current = ev.current))
             }

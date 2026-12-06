@@ -1,6 +1,8 @@
 package com.aster.mobile.state
 
+import com.aster.mobile.net.LiveStreamSnapshot
 import com.aster.mobile.net.QueuedRequest
+import com.aster.mobile.net.ServerEvent
 import com.aster.mobile.net.UiMessage
 import com.aster.mobile.net.UploadedAttachment
 
@@ -146,6 +148,39 @@ object Conversation {
         errorCode = o.error,
         attachments = o.attachments,
     )
+
+    /** True when a live stream payload contains active generation, thinking, tools, or compaction. */
+    fun hasVisibleLive(live: LiveStreamSnapshot?): Boolean {
+        if (live == null) return false
+        return live.running ||
+            live.compacting ||
+            live.text.isNotBlank() ||
+            live.thinking.isNotBlank() ||
+            live.tools.isNotEmpty()
+    }
+
+    /**
+     * Reconcile the `live` stream card state from an authoritative SSE `snapshot`:
+     * - If the server reports an active running request, ALWAYS surface either the server's
+     *   in-flight live snapshot or a synthetic `running = true` placeholder so returning from
+     *   background immediately shows thinking progress.
+     * - If the server reports no active request, clear any stale local live state unless the
+     *   snapshot itself explicitly includes visible live content.
+     */
+    fun resolveSnapshotLive(
+        activeRequest: ServerEvent.ActiveRequest?,
+        snapshotLive: LiveStreamSnapshot?,
+    ): LiveStreamSnapshot? {
+        if (hasVisibleLive(snapshotLive)) return snapshotLive
+        if (activeRequest != null && activeRequest.status == "running") {
+            return LiveStreamSnapshot(running = true)
+        }
+        return null
+    }
+
+    /** Normalize incoming `live.stream` frames so idle empty payloads clear the live card. */
+    fun normalizeLiveEvent(live: LiveStreamSnapshot): LiveStreamSnapshot? =
+        if (hasVisibleLive(live)) live else null
 
     /**
      * POST /messages 202 landed: stamp the server requestId without ever downgrading a

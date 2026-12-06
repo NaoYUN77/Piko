@@ -82,7 +82,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Backgrounded: wake the keep-alive worker instantly so alerts resume.
+        // Backgrounded: mark viewModel so next onResume forces fresh SSE + history sync,
+        // and wake the keep-alive worker instantly so alerts resume.
+        vm.onAppBackground()
         AsterKeepAliveService.setAppForeground(false)
     }
 
