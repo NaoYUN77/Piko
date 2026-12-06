@@ -184,6 +184,6 @@ public class AsterSyncWorker extends Worker {
     }
 
     private void dispatchNotification(Context context, SseEventParser.AlertPayload alert) {
-        AsterNotificationPoster.post(context, alert.title, alert.body);
+        AsterNotificationPoster.postDedup(context, alert.dedupKey, alert.title, alert.body);
     }
 }

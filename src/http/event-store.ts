@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { stmtCache, type PreparedStatement } from "../sqlite.js";
 
 export const PERSISTED_SSE_EVENTS = new Set([
+  "request.done",
   "host.message",
   "approval.requested",
   "approval.resolved",
