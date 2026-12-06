@@ -226,7 +226,8 @@ fun ChatScreen(
                                 MessageRow(entry, vm, promptByAssistantId[entry.message.id])
                             }
                             val live = ui.live
-                            if (live != null && (live.running || live.text.isNotBlank() || live.thinking.isNotBlank())) {
+                                ?: if (ui.activeStatus == "running") LiveStreamSnapshot(running = true) else null
+                            if (Conversation.hasVisibleLive(live) && live != null) {
                                 item(key = "live") {
                                     LiveStreamCard(live, activeModelLabel = ui.models?.current?.label)
                                 }
