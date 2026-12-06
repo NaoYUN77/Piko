@@ -136,6 +136,7 @@ ${report}`;
         const sent = await deliverText(text, runSignal, `routine:${routine.id}:run:${run.id}`);
         store.finish(run.id, "succeeded", { reply: text });
         store.markSuccess(routine.id);
+        if (routine.schedule.kind === "once") store.setStatus(routine.id, "stopped");
         return { delivered: sent, failed: false };
       }
       const request: RoutineRunRequest = {
@@ -155,11 +156,13 @@ ${report}`;
       if (routine.delivery === "report" && isNoReport(result.text)) {
         store.finish(run.id, "suppressed", { reply: result.text });
         store.markSuccess(routine.id);
+        if (routine.schedule.kind === "once") store.setStatus(routine.id, "stopped");
         return { delivered: 0, failed: false };
       }
       const sent = await deliverText(result.text, runSignal, `routine:${routine.id}:run:${run.id}`);
       store.finish(run.id, "succeeded", { reply: result.text });
       store.markSuccess(routine.id);
+      if (routine.schedule.kind === "once") store.setStatus(routine.id, "stopped");
       return { delivered: sent, failed: false };
     } catch (error) {
       if (runSignal.aborted) throw error;
@@ -173,6 +176,7 @@ ${report}`;
       }
       store.finish(run.id, "failed", { errorCode: code });
       const failures = store.markFailure(routine.id, code);
+      if (routine.schedule.kind === "once") store.setStatus(routine.id, "stopped");
       log(`Routine #${routine.id} run ${run.id} failed (${code})`);
       await alertFailures(routine, code, failures, runSignal);
       return { delivered: 0, failed: true };

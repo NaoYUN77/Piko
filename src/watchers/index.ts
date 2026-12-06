@@ -392,6 +392,19 @@ export function createWatchers(options: WatchersOptions): WatchersRuntime {
   let started = false;
   let loop: Promise<void> | undefined;
   let relayLoop: Promise<void> | undefined;
+  let wakeSleep: (() => void) | undefined;
+  let wakeRequested = false;
+  let unsubscribeStore: (() => void) | undefined;
+
+  function sleepTick(ms: number, runSignal: AbortSignal): Promise<void> {
+    const nap = abortableSleep(ms, runSignal);
+    const finish = () => {
+      if (wakeSleep === finish) wakeSleep = undefined;
+      nap.wake();
+    };
+    wakeSleep = finish;
+    return nap.promise;
+  }
 
   async function loopBody(runSignal: AbortSignal): Promise<void> {
     while (!runSignal.aborted) {
@@ -403,7 +416,11 @@ export function createWatchers(options: WatchersOptions): WatchersRuntime {
         }
       }
       if (runSignal.aborted) break;
-      await defaultSleep(TICK_MS, runSignal);
+      if (wakeRequested) {
+        wakeRequested = false;
+        continue;
+      }
+      await sleepTick(TICK_MS, runSignal);
     }
   }
 
@@ -414,6 +431,11 @@ export function createWatchers(options: WatchersOptions): WatchersRuntime {
       started = true;
       const recovered = store.recoverInterrupted(now().toISOString());
       if (recovered > 0) log(`Watch delivery recovered: ${recovered} uncertain`);
+      const subscribable = store as WatchRuntimeStore & { subscribe?: (listener: () => void) => () => void };
+      unsubscribeStore = subscribable.subscribe?.(() => {
+        wakeRequested = true;
+        wakeSleep?.();
+      });
       loop = loopBody(signal).catch((error: unknown) => {
         log(`Watch loop stopped (${errorCode(error)})`);
       });
@@ -425,9 +447,12 @@ export function createWatchers(options: WatchersOptions): WatchersRuntime {
     },
     async stop(): Promise<void> {
       stop.abort();
+      wakeSleep?.();
       await Promise.all([loop?.catch(() => undefined), relayLoop?.catch(() => undefined)]);
       loop = undefined;
       relayLoop = undefined;
+      unsubscribeStore?.();
+      unsubscribeStore = undefined;
       started = false;
     },
     tickOnce(runSignal = signal) {

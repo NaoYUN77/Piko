@@ -372,6 +372,23 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
     }
   });
 
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_request, body, done) => {
+    const raw = typeof body === "string" ? body.trim() : body.toString("utf8").trim();
+    if (raw === "") {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(raw));
+    } catch (error) {
+      const parseError = Object.assign(
+        error instanceof Error ? error : new Error("Invalid JSON body"),
+        { statusCode: 400, code: "FST_ERR_CTP_INVALID_JSON_BODY" },
+      );
+      done(parseError);
+    }
+  });
+
   app.setErrorHandler((error, _request, reply) => {
     const typed = error as { statusCode?: number; code?: unknown; validation?: unknown };
     const status = typed.statusCode ?? 500;
@@ -380,6 +397,9 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
       return reply.code(429).send(errorBody("RATE_LIMITED", "尝试过于频繁，请稍后再试"));
     }
     if (status === 413) return reply.code(413).send(errorBody("PAYLOAD_TOO_LARGE", "请求体过大"));
+    if (status === 415 || code === "FST_ERR_CTP_INVALID_MEDIA_TYPE") {
+      return reply.code(415).send(errorBody("UNSUPPORTED_MEDIA_TYPE", "不支持的请求内容类型"));
+    }
     if (typed.validation !== undefined || status === 400) {
       return reply.code(400).send(errorBody("INVALID_REQUEST", "请求参数不合法"));
     }

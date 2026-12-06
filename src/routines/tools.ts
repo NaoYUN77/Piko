@@ -32,7 +32,8 @@ export type RoutineToolOptions = {
 
 export type CreateRoutineArgs = {
   readonly title: string;
-  readonly kind: "daily" | "weekly" | "every";
+  readonly kind: "once" | "daily" | "weekly" | "every";
+  readonly run_at?: string;
   readonly at?: string;
   readonly days?: readonly Weekday[];
   readonly every_minutes?: number;
@@ -89,12 +90,13 @@ export function createRoutineFromArgs(
   }
   const schedule: RoutineSchedule = parseSchedule({
     kind: args.kind,
+    ...(args.run_at === undefined ? {} : { runAt: args.run_at }),
     ...(args.at === undefined ? {} : { at: args.at }),
     ...(args.days === undefined ? {} : { days: args.days }),
     ...(args.every_minutes === undefined ? {} : { everyMinutes: args.every_minutes }),
     ...(args.from === undefined ? {} : { from: args.from }),
     ...(args.to === undefined ? {} : { to: args.to }),
-  }, mode === "agent" ? config.minIntervalMinutes : 1);
+  }, mode === "agent" ? config.minIntervalMinutes : 1, now);
   if (store.countActive(chatId) >= config.maxPerOwner) {
     throw new RoutineError("ROUTINE_LIMIT_EXCEEDED", `at most ${config.maxPerOwner} routines are allowed`);
   }
@@ -126,16 +128,18 @@ export function createRoutinesExtension(options: RoutineToolOptions): Extension 
   const create = defineTool({
     name: "routine_create",
     description:
-      "Create a standing task that the host runs on a schedule without the owner saying anything. "
-      + "Use it for recurring work: a daily brief, a repeating reminder, or anything that must happen at a wall-clock time. "
-      + "For a single future reminder use reminder_create instead. "
-      + `kind=daily needs at; weekly needs days and at; every needs every_minutes (agent runs are at least ${config.minIntervalMinutes} minutes apart). `
-      + "mode=agent runs the assistant with the brief and reports its result; mode=notify sends the text as-is and costs no model call. "
+      "Create a scheduled task that the host automatically executes on time without the owner saying anything. "
+      + "ALWAYS use routine_create with mode='agent' whenever the owner wants you to DO work at a future time (search, fetch news, write a briefing, run tools, inspect websites) and send the generated result: "
+      + "use kind='once' with run_at (ISO 8601 instant with explicit offset or Z) for one-time future tasks (e.g. 'in 2 minutes generate a briefing' or 'tomorrow 08:00 fetch news', no minimum interval), "
+      + `or kind='daily' (at), kind='weekly' (days + at), or kind='every' (every_minutes, at least ${config.minIntervalMinutes}m for agent runs) for recurring tasks. `
+      + "Use reminder_create ONLY for plain static text reminders to the owner (reminder_create NEVER runs the agent or tools). "
+      + "mode=agent runs the assistant with the brief and delivers its output; mode=notify sends text as-is with no model call. "
       + "delivery=report suppresses an agent run that answered NO_REPORT. "
       + "The owner's chat and the routine's own conversation are fixed by the host and are not parameters.",
     parameters: obj({
       title: str({ minLength: 1, maxLength: MAX_TITLE_CHARS, description: "Short name shown in routine_list" }),
-      kind: stringEnum(["daily", "weekly", "every"]),
+      kind: stringEnum(["once", "daily", "weekly", "every"]),
+      run_at: opt(str({ description: "ISO 8601 instant with explicit offset or Z, e.g. 2026-12-06T21:30:00+08:00 (required for kind=once)" })),
       at: opt(str({ description: "Local wall-clock time HH:MM, for daily and weekly" })),
       days: opt(arr(stringEnum(WEEKDAYS), { maxItems: 7, description: "Weekdays for a weekly routine, e.g. mon,wed,fri" })),
       every_minutes: opt(int({ minimum: 1, maximum: 10_080, description: "Interval for kind=every" })),

@@ -11,13 +11,38 @@ import {
 } from "./time.js";
 
 export type ScheduleInput = {
-  readonly kind: "daily" | "weekly" | "every";
+  readonly kind: "once" | "daily" | "weekly" | "every";
   readonly at?: string;
+  readonly runAt?: string;
   readonly days?: readonly Weekday[];
   readonly everyMinutes?: number;
   readonly from?: string;
   readonly to?: string;
 };
+
+const ISO_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const MAX_ONCE_HORIZON_MS = 366 * 86_400_000;
+
+function parseOnceInstant(raw: string | undefined, now: Date): string {
+  const value = (raw ?? "").trim();
+  if (value === "" || !ISO_WITH_OFFSET.test(value)) {
+    throw new RoutineError(
+      "ROUTINE_INVALID_TIME",
+      "run_at must be an ISO 8601 instant with an explicit UTC offset or Z (e.g. 2026-12-06T21:30:00+08:00)",
+    );
+  }
+  const due = new Date(value);
+  if (Number.isNaN(due.getTime())) {
+    throw new RoutineError("ROUTINE_INVALID_TIME", "run_at is not a valid timestamp");
+  }
+  if (due.getTime() <= now.getTime()) {
+    throw new RoutineError("ROUTINE_INVALID_TIME", "run_at must be in the future; call current_time and retry");
+  }
+  if (due.getTime() - now.getTime() > MAX_ONCE_HORIZON_MS) {
+    throw new RoutineError("ROUTINE_INVALID_TIME", "run_at must be within 366 days");
+  }
+  return due.toISOString();
+}
 
 function timeOrThrow(value: string | undefined, what: string): string {
   if (value === undefined || value.trim() === "") {
@@ -30,7 +55,10 @@ function timeOrThrow(value: string | undefined, what: string): string {
   return normalized;
 }
 
-export function parseSchedule(input: ScheduleInput, minIntervalMinutes: number): RoutineSchedule {
+export function parseSchedule(input: ScheduleInput, minIntervalMinutes: number, now: Date = new Date()): RoutineSchedule {
+  if (input.kind === "once") {
+    return { kind: "once", at: parseOnceInstant(input.runAt ?? input.at, now) };
+  }
   if (input.kind === "daily") {
     return { kind: "daily", at: timeOrThrow(input.at, "at") };
   }
@@ -47,7 +75,7 @@ export function parseSchedule(input: ScheduleInput, minIntervalMinutes: number):
     return { kind: "weekly", days: [...new Set(days)].sort((a, b) => a - b), at: timeOrThrow(input.at, "at") };
   }
   if (input.kind !== "every") {
-    throw new RoutineError("ROUTINE_INVALID_SCHEDULE", "kind must be daily, weekly or every");
+    throw new RoutineError("ROUTINE_INVALID_SCHEDULE", "kind must be once, daily, weekly or every");
   }
   const minutes = input.everyMinutes;
   if (minutes === undefined || !Number.isInteger(minutes) || minutes < minIntervalMinutes) {
@@ -71,6 +99,7 @@ export function parseSchedule(input: ScheduleInput, minIntervalMinutes: number):
 }
 
 export function nextOccurrence(schedule: RoutineSchedule, after: Date, timeZone: string): Date {
+  if (schedule.kind === "once") return new Date(schedule.at);
   if (schedule.kind === "every") return nextEvery(schedule, after, timeZone);
   const now = localParts(after, timeZone);
   const clock = timeOfDayParts(schedule.at);
@@ -112,6 +141,11 @@ function nextEvery(
 }
 
 export function describeSchedule(schedule: RoutineSchedule, timeZone: string): string {
+  if (schedule.kind === "once") {
+    const p = localParts(new Date(schedule.at), timeZone);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    return `once at ${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)} (${timeZone})`;
+  }
   if (schedule.kind === "daily") return `daily at ${schedule.at} (${timeZone})`;
   if (schedule.kind === "weekly") {
     const days = schedule.days.map((day) => WEEKDAYS[day] ?? String(day)).join(",");

@@ -9,6 +9,8 @@ const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周�
 
 export function formatSchedule(spec: RoutineSchedule): string {
   switch (spec.kind) {
+    case "once":
+      return `单次 ${formatShortDateTime(spec.at)}`;
     case "daily":
       return `每天 ${spec.at}`;
     case "weekly": {

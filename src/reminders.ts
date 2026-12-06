@@ -182,7 +182,7 @@ export class ReminderStore {
       ? null
       : createHash("sha256").update(input.idempotencyKey).digest("hex");
 
-    return withTransaction(this.#db, (): CreateReminderResult => {
+    const outcome = withTransaction(this.#db, (): CreateReminderResult => {
       if (key !== null) {
         const existing = this.#db.prepare("SELECT * FROM reminders WHERE idempotencyKey = ?").get(key);
         if (existing) return { reminder: row(existing), created: false };
@@ -207,6 +207,8 @@ export class ReminderStore {
       const stored = this.#db.prepare("SELECT * FROM reminders WHERE id = ?").get(Number(inserted.lastInsertRowid));
       return { reminder: row(stored), created: true };
     });
+    if (outcome.created) this.notify();
+    return outcome;
   }
 
   list(chatId: string, options: { readonly includeFinished?: boolean; readonly limit?: number } = {}): Reminder[] {
@@ -296,7 +298,7 @@ export class ReminderStore {
   }
 
   resolve(id: number, action: "sent" | "retry"): Reminder {
-    return withTransaction(this.#db, () => {
+    const resolved = withTransaction(this.#db, () => {
       const existing = this.#db.prepare("SELECT * FROM reminders WHERE id = ?").get(id);
       if (!existing) throw new ReminderError("REMINDER_NOT_FOUND", `reminder ${id} was not found`);
       const reminder = row(existing);
@@ -312,6 +314,8 @@ export class ReminderStore {
       }
       return row(this.#db.prepare("SELECT * FROM reminders WHERE id = ?").get(id));
     });
+    if (action === "retry") this.notify();
+    return resolved;
   }
 
   close(): void {
@@ -447,7 +451,7 @@ export function createReminderExtension(store: ReminderStore, options: { readonl
   const ownerId = options.ownerId ?? options.chatId;
   const create = defineTool({
     name: "reminder_create",
-    description: "Create a one-time reminder that the host will deliver to this conversation. trigger_at must be an ISO 8601 instant with an explicit offset or Z; timezone is an IANA name such as Asia/Shanghai. The host rejects past or out-of-range times.",
+    description: "Create a one-time plain-text reminder that the host will echo to this conversation at trigger_at. IMPORTANT: reminder_create ONLY prints static text and NEVER wakes up the agent or executes tools. If the owner wants you to fetch, search, write a briefing, or execute any task at a future time (even once, e.g. in 2 minutes or tomorrow morning), ALWAYS use routine_create with kind='once', run_at, and mode='agent' instead. trigger_at must be an ISO 8601 instant with an explicit offset or Z; timezone is an IANA name such as Asia/Shanghai.",
     parameters: obj({
       content: str({ minLength: 1, maxLength: 2_000 }),
       trigger_at: str({ description: "ISO 8601 instant with an explicit offset or Z, e.g. 2026-11-05T09:00:00+08:00" }),

@@ -203,7 +203,7 @@ export class SqliteWatchStore implements WatchRuntimeStore {
       throw new WatchError("WATCH_TARGET_INVALID", "source mode does not match the watch kind");
     }
     const now = iso(input.now);
-    return withTransaction(this.#db, () => {
+    const created = withTransaction(this.#db, () => {
       const live = this.#db.prepare(
         "SELECT id FROM watchers WHERE chat_id = ? AND kind = ? AND target = ? AND status IN ('active', 'paused')",
       ).get(chatId, input.kind, target);
@@ -223,6 +223,8 @@ export class SqliteWatchStore implements WatchRuntimeStore {
       );
       return { watcherId, sourceId: Number(source.lastInsertRowid) };
     });
+    this.wake();
+    return created;
   }
 
   list(chatId: string): readonly (WatcherRow & { readonly source: SourceRow })[] {
@@ -588,6 +590,17 @@ export class SqliteWatchStore implements WatchRuntimeStore {
       now,
     );
     return true;
+  }
+
+  readonly #listeners = new Set<() => void>();
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  wake(): void {
+    for (const listener of [...this.#listeners]) listener();
   }
 
   #transaction<T>(operation: () => T): T {

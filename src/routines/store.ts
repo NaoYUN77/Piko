@@ -214,7 +214,9 @@ export class SqliteRoutineStore {
       for (const row of due) {
         const spec = JSON.parse(row.s_spec ?? "{}") as RoutineSchedule;
         const dueAt = row.s_next_due_at ?? nowIso;
-        const next = nextOccurrence(spec, now, row.timezone).toISOString();
+        const next = spec.kind === "once"
+          ? "9999-12-31T23:59:59.000Z"
+          : nextOccurrence(spec, now, row.timezone).toISOString();
         this.#db.prepare("UPDATE routine_schedules SET next_due_at = ?, last_run_at = ? WHERE routine_id = ?")
           .run(next, dueAt, row.id);
         const missedMs = now.getTime() - Date.parse(dueAt);

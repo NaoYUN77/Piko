@@ -71,6 +71,7 @@ object Format {
     fun routineScheduleLabel(kind: String, at: String?, days: List<Int>, minutes: Int?): String {
         val dayNames = listOf("日", "一", "二", "三", "四", "五", "六")
         return when (kind) {
+            "once" -> "单次 ${isoShort(at)}".trim()
             "daily" -> "每天 ${at ?: ""}".trim()
             "weekly" -> {
                 val names = days.mapNotNull { dayNames.getOrNull(it) }.joinToString("、")
