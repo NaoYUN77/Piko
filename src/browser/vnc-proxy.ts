@@ -68,7 +68,11 @@ export async function bridgeWsToVncTcp(ws: WsConnection, options: VncBridgeOptio
   ws.onBinary = (payload) => {
     if (cleaned) return;
     if (tcp === null) {
-      if (queuedFromClient.length < 32) queuedFromClient.push(payload);
+      if (queuedFromClient.length >= 32) {
+        cleanup();
+        return;
+      }
+      queuedFromClient.push(payload);
       return;
     }
     if (!tcp.destroyed) {
@@ -85,6 +89,7 @@ export async function bridgeWsToVncTcp(ws: WsConnection, options: VncBridgeOptio
     const connected = await connectTcpWithRetry(options.host, options.port, () => cleaned || ws.isClosed());
     if (cleaned || ws.isClosed()) {
       connected.destroy();
+      cleanup();
       return;
     }
     tcp = connected;

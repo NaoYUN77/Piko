@@ -45,7 +45,7 @@ export function parseFeedTarget(raw: string): string {
   } catch {
     throw new WatchError("WATCH_TARGET_INVALID", "target must be an absolute HTTP(S) URL");
   }
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
   if ((url.protocol !== "https:" && url.protocol !== "http:")
     || url.username !== "" || url.password !== "" || url.port !== ""
     || hostname === "" || isIP(hostname) !== 0
@@ -68,8 +68,8 @@ function planTarget(kind: WatchKind, rawTarget: string, label: string | undefine
   }
   if (kind === "feed" || kind === "x") {
     const url = parseFeedTarget(target);
-    const host = new URL(url).hostname.toLowerCase();
-    if (kind === "x" && (host === "x.com" || host === "www.x.com" || host === "twitter.com" || host === "www.twitter.com")) {
+    const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    if (kind === "x" && (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com"))) {
       throw new WatchError(
         "WATCH_TARGET_INVALID",
         "x.com and twitter.com profile pages do not expose RSS/Atom feeds directly. Pass an RSS/Atom bridge URL (e.g. RSSHub/Nitter feed) for kind='x', or use routine_create (mode='agent') with exa_search/web_search to monitor X accounts on a schedule.",

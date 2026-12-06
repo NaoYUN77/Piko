@@ -287,6 +287,9 @@ export class SqliteRuntimeEventStore {
           lease_until = NULL, last_error = ?, updated_at = ? WHERE event_id = ?`)
           .run(message, at, eventId);
       } else {
+        if (options.retryDelayMs !== undefined && (!Number.isFinite(options.retryDelayMs) || options.retryDelayMs < 0)) {
+          throw new RuntimeError("EVENT_INPUT_INVALID", "retryDelayMs must be a non-negative finite number");
+        }
         const retryDelay = options.retryDelayMs ?? defaultRetryDelayMs(row.attempts);
         const notBefore = at + Math.max(0, Math.floor(retryDelay));
         this.#stmt(`UPDATE runtime_events SET status = 'queued', lease_owner = NULL,

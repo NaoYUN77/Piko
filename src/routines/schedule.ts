@@ -135,7 +135,11 @@ function nextEvery(
     if (candidate.getTime() > after.getTime()) {
       return candidate;
     }
-    candidate = new Date(after.getTime() + schedule.minutes * 60_000);
+    const nextDay = zonedInstant({ ...addLocalDays(date, 1), ...from }, timeZone);
+    if (nextDay.getTime() > after.getTime()) {
+      return nextDay;
+    }
+    candidate = new Date(nextDay.getTime() + schedule.minutes * 60_000);
   }
   return new Date(after.getTime() + schedule.minutes * 60_000);
 }

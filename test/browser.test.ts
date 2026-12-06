@@ -55,8 +55,8 @@ test("reminders and the browser are independent switches on the same prompt", ()
   const workspace = "/data/workspace";
   const none = buildInstructions({ workingDirectory: workspace, reminders: false, browser: false });
   const remindersOnly = buildInstructions({ workingDirectory: workspace, reminders: true, browser: false });
-  assert.doesNotMatch(none, /Reminders: use reminder_create/);
-  assert.match(remindersOnly, /Reminders: use reminder_create/);
+  assert.doesNotMatch(none, /Scheduled Tasks & Reminders:.*reminder_create/);
+  assert.match(remindersOnly, /Scheduled Tasks & Reminders:.*reminder_create/);
   assert.match(buildInstructions({ workingDirectory: workspace, reminders: false, browser: true }), /Managed Browser:/);
   // The workspace is the only thing that varies by deployment besides the two switches.
   assert.match(none, new RegExp(`The working directory is ${workspace}\\.`));

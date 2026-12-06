@@ -117,6 +117,7 @@ ${report}`;
       const today = store.usage(start.toISOString(), end.toISOString());
       if (today.agentRuns >= config.maxRunsPerDay) {
         store.finish(run.id, "skipped", { errorCode: "DAILY_LIMIT" });
+        if (routine.schedule.kind === "once") store.setStatus(routine.id, "stopped");
         const key = `limit:${localDateKey(now(), config.timezone)}`;
         if (store.meta(key) === undefined) {
           store.setMeta(key, "1");

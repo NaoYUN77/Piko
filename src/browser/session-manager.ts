@@ -625,7 +625,10 @@ export class BrowserSessionManager {
       }
     } finally {
       this.starting = false;
-      if (this.lease === null) void this.pump();
+      if (this.lease === null) {
+        if (this.waiters.length > 0) void this.pump();
+        else this.scheduleIdleStopIfEligible();
+      }
     }
   }
 
@@ -720,10 +723,15 @@ export class BrowserSessionManager {
     if (this.activeClient !== null && this.activeClient.isConnected()) {
       return Promise.resolve(this.activeClient);
     }
-    this.clientPromise ??= Promise.resolve(this.clientFactory())
+    if (this.clientPromise !== null) return this.clientPromise;
+    const pending = Promise.resolve(this.clientFactory())
       .then(async (client) => {
         const wasConnected = client.isConnected();
         if (!wasConnected) await client.connect();
+        if (this.shuttingDown || this.clientPromise !== pending) {
+          await Promise.resolve(client.close()).catch(() => {});
+          return null;
+        }
         this.activeClient = client;
         this.browserRunning = true;
         if (this.screencastClient !== null && (!wasConnected || this.screencastClient !== client)) {
@@ -732,11 +740,11 @@ export class BrowserSessionManager {
         }
         return client;
       })
-      .catch((error: unknown) => {
-        this.clientPromise = null;
-        throw error;
+      .finally(() => {
+        if (this.clientPromise === pending) this.clientPromise = null;
       });
-    return this.clientPromise;
+    this.clientPromise = pending;
+    return pending;
   }
 
   private async syncScreencast(): Promise<void> {
