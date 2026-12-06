@@ -1,6 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Google Calendar">
-  <rect x="2" y="2" width="20" height="20" rx="4" fill="#4285f4"/>
-  <rect x="5.5" y="6.5" width="13" height="12" rx="1.5" fill="none" stroke="#ffffff" stroke-width="1.6"/>
-  <path d="M5.5 10h13M9 5v3M15 5v3" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
-  <circle cx="12" cy="14.2" r="1.6" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Google Calendar">
+  <path fill="#FFFFFF" d="M12 12h24v24H12z"/>
+  <path fill="#EA4335" d="M36 44l8-8h-8z"/>
+  <path fill="#FBBC04" d="M36 12h8v24h-8z"/>
+  <path fill="#34A853" d="M12 36h24v8H12z"/>
+  <path fill="#188038" d="M4 36v5a3 3 0 0 0 3 3h5v-8z"/>
+  <path fill="#1967D2" d="M44 12V7a3 3 0 0 0-3-3h-5v8z"/>
+  <path fill="#4285F4" d="M36 4H7a3 3 0 0 0-3 3v29h8V12h24z"/>
+  <path fill="#4285F4" d="M19.8 30.8c-1.1 0-2-.3-2.8-.9-.8-.6-1.3-1.4-1.6-2.3l2.1-.9c.2.6.5 1.1.9 1.4.4.3.9.5 1.4.5.6 0 1.1-.2 1.5-.5.4-.3.6-.8.6-1.3 0-.6-.2-1-.6-1.4-.4-.3-1-.5-1.7-.5h-1.1v-2h1c.6 0 1.1-.2 1.4-.5.4-.3.5-.7.5-1.2 0-.5-.2-.8-.5-1.1-.3-.3-.7-.4-1.3-.4-.5 0-.9.1-1.2.4-.3.3-.5.6-.7 1.1l-2-.8c.3-.8.8-1.5 1.5-2 .7-.5 1.6-.8 2.6-.8 1.2 0 2.2.3 2.9 1 .7.6 1.1 1.5 1.1 2.5 0 .7-.2 1.3-.5 1.8-.3.5-.8.9-1.3 1.2v.1c.7.3 1.2.7 1.6 1.3.4.6.6 1.3.6 2.1 0 1.2-.4 2.1-1.2 2.9-.8.7-1.9 1.1-3.3 1.1zM29.4 30.5V20.9l-2.3 1.7-1.2-1.8 4-2.9h1.8v12.6z"/>
 </svg>

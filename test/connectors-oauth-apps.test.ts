@@ -98,6 +98,10 @@ test("parseOAuthAppInput validates and normalizes the stored record", async () =
     clientId: "id",
     callbackBaseUrl: "http://localhost:3000",
   });
+  assert.deepEqual(parseOAuthAppInput({ clientId: "id", callbackBaseUrl: "http://43.138.154.136:8787/" }), {
+    clientId: "id",
+    callbackBaseUrl: "http://43.138.154.136:8787",
+  });
 
   for (const body of [
     "nope",
@@ -160,6 +164,12 @@ test("oauthConfig reports the masked view; setOAuthConfig stores credentials", a
     assert.equal(after.hasClientSecret, true);
     assert.equal("clientSecret" in after, false); // the secret never leaves the service
 
+    // Updating clientId without re-sending clientSecret preserves the saved secret.
+    const preserved = await env.service.setOAuthConfig("slack", { clientId: "stored-slack-id-2" });
+    assert.equal(preserved.clientId, "stored-slack-id-2");
+    assert.equal(preserved.hasClientSecret, true);
+    assert.equal((await env.apps.get("slack"))?.clientSecret, "stored-slack-secret");
+
     const storedOnDisk = await readFile(env.appsPath, "utf8");
     assert.equal(storedOnDisk.includes("stored-slack-secret"), false);
   } finally {
@@ -204,9 +214,15 @@ test("completeOAuthUrl parses callback URLs and rejects unsafe or denied inputs"
       env.service.completeOAuthUrl("slack", { code: "code-1", state: "unknown-state" }),
       (error) => error instanceof ConnectorError && error.code === "CONNECTOR_OAUTH_STATE_INVALID",
     );
-    // A loopback callback is accepted as well-formed (and fails only at state lookup).
+    // A loopback or self-hosted IP callback is accepted as well-formed (and fails only at state lookup).
     await assert.rejects(
       env.service.completeOAuthUrl("slack", { callbackUrl: "http://127.0.0.1:8787/cb?code=c&state=unknown-state" }),
+      (error) => error instanceof ConnectorError && error.code === "CONNECTOR_OAUTH_STATE_INVALID",
+    );
+    await assert.rejects(
+      env.service.completeOAuthUrl("slack", {
+        callbackUrl: "http://43.138.154.136:8787/api/v1/connectors/oauth/callback?code=c&state=unknown-state",
+      }),
       (error) => error instanceof ConnectorError && error.code === "CONNECTOR_OAUTH_STATE_INVALID",
     );
 

@@ -14,7 +14,7 @@ import { GoogleDriveClient } from "./google-drive.js";
 import { LinearClient } from "./linear.js";
 import { NotionClient } from "./notion.js";
 import type { ConnectorOAuth } from "./oauth.js";
-import { parseOAuthAppInput, type OAuthAppWriter } from "./oauth-apps.js";
+import { isHttpIpOrLoopbackHost, parseOAuthAppInput, type OAuthAppWriter } from "./oauth-apps.js";
 import { OutlookClient } from "./outlook.js";
 import { SlackClient } from "./slack.js";
 import { SpotifyClient } from "./spotify.js";
@@ -860,8 +860,8 @@ function parseOAuthCompletion(body: unknown): { readonly code: string; readonly 
     } catch {
       throw new ConnectorError("CONNECTOR_INVALID_INPUT", "callbackUrl is not a valid URL");
     }
-    if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
-      throw new ConnectorError("CONNECTOR_INVALID_INPUT", "callbackUrl must be an https or loopback http URL");
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && isHttpIpOrLoopbackHost(url.hostname))) {
+      throw new ConnectorError("CONNECTOR_INVALID_INPUT", "callbackUrl must be an https, IP, or loopback http URL");
     }
     if (url.searchParams.has("error")) {
       throw new ConnectorError("CONNECTOR_OAUTH_EXCHANGE_FAILED", "the provider denied the authorization request");

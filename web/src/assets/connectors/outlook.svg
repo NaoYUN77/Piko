@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Outlook">
-  <rect x="2" y="2" width="20" height="20" rx="4" fill="#0f6cbd"/>
-  <rect x="5.5" y="7.5" width="13" height="9" rx="1.5" fill="none" stroke="#ffffff" stroke-width="1.6"/>
-  <path d="M6.2 8.4 12 12.6l5.8-4.2" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Outlook">
+  <path fill="#0364B8" d="M28 6H15a2 2 0 0 0-2 2v12h15z"/>
+  <path fill="#28A8EA" d="M41 6H28v14h15V8a2 2 0 0 0-2-2z"/>
+  <path fill="#0078D4" d="M13 20h15v10H13z"/>
+  <path fill="#50D9FF" d="M28 20h15v10H28z"/>
+  <path fill="#14447D" d="M13 24l15 9 15-9v16a2 2 0 0 1-2 2H15a2 2 0 0 1-2-2z"/>
+  <path fill="#0078D4" d="M13 24l15 9 15-9v2L28 36 13 26z"/>
+  <path fill="#0A2767" d="M4 13a2 2 0 0 1 2-2h18a2 2 0 0 1 2 2v22a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>
+  <path fill="#FFFFFF" d="M15 17.2c-4.1 0-6.8 2.9-6.8 6.8s2.7 6.8 6.8 6.8 6.8-2.9 6.8-6.8-2.7-6.8-6.8-6.8zm0 10.6c-2.2 0-3.6-1.6-3.6-3.8s1.4-3.8 3.6-3.8 3.6 1.6 3.6 3.8-1.4 3.8-3.6 3.8z"/>
 </svg>
