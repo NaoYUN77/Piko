@@ -106,24 +106,27 @@ class PikoApiClient(
     }
 
     private suspend fun post(path: String, body: String = ""): String = withContext(Dispatchers.IO) {
+        val payload = body.ifEmpty { "{}" }
         val request = Request.Builder().url(url(path))
-            .post(body.toRequestBody(JSON_MEDIA))
+            .post(payload.toRequestBody(JSON_MEDIA))
             .header("Accept", "application/json")
             .build()
         execute(request)
     }
 
     private suspend fun put(path: String, body: String = ""): String = withContext(Dispatchers.IO) {
+        val payload = body.ifEmpty { "{}" }
         val request = Request.Builder().url(url(path))
-            .put(body.toRequestBody(JSON_MEDIA))
+            .put(payload.toRequestBody(JSON_MEDIA))
             .header("Accept", "application/json")
             .build()
         execute(request)
     }
 
     private suspend fun patch(path: String, body: String = ""): String = withContext(Dispatchers.IO) {
+        val payload = body.ifEmpty { "{}" }
         val request = Request.Builder().url(url(path))
-            .patch(body.toRequestBody(JSON_MEDIA))
+            .patch(payload.toRequestBody(JSON_MEDIA))
             .header("Accept", "application/json")
             .build()
         execute(request)
@@ -373,7 +376,8 @@ class PikoApiClient(
         )
     }
 
-    suspend fun browserClose(): BrowserStatusSnapshot = decode(post("/api/v1/browser/close"))
+    suspend fun browserClose(): BrowserStatusSnapshot =
+        decode<BrowserSessionOpResponse>(post("/api/v1/browser/close")).status
 
     /** POST /browser/session/reset — clears cookies & site data, keeps the session. */
     suspend fun browserReset(): BrowserStatusSnapshot =
