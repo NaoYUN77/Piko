@@ -249,6 +249,7 @@ data class BrowserStatusSnapshot(
     val pendingHandoff: BrowserHandoffView? = null,
     val tabs: List<BrowserTabInfo>? = null,
     val targetFps: Int? = null,
+    val vncAvailable: Boolean = false,
     val updatedAt: Long = 0,
 )
 

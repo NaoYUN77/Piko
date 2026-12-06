@@ -29,6 +29,7 @@ import type { SkillIndex } from "../skills.js";
 import type { BrowserSessionManager, ScreencastFrame } from "../browser/session-manager.js";
 import type { BrowserCursorTelemetry, BrowserHandoffResolveInput, BrowserHandoffView, BrowserInputEvent, BrowserStatusSnapshot } from "../browser/types.js";
 import { acceptWebSocketUpgrade, rejectUpgrade, type WsConnection } from "../browser/ws-stream.js";
+import { bridgeWsToVncTcp } from "../browser/vnc-proxy.js";
 import type { SecretInjectionVault } from "../secrets/injection-vault.js";
 import { ModelConfigError } from "../model-config/index.js";
 import type {
@@ -81,22 +82,28 @@ type BrowserScreenshotFn = () => Promise<{
 type BrowserSessionsLike = Pick<
   BrowserSessionManager,
   "status" | "dispatchInput" | "setMode" | "resetSession" | "addViewer" | "subscribe"
-> & Partial<Pick<BrowserSessionManager, "addCursorListener" | "updateViewerWidth" | "navigateAction" | "stop" | "refreshFrame">>;
+> & Partial<Pick<BrowserSessionManager, "addCursorListener" | "updateViewerWidth" | "navigateAction" | "stop" | "refreshFrame" | "ensureStarted" | "addVncViewer">>;
 type BrowserHandoffsLike = {
   pendingHandoff(): BrowserHandoffView | null;
   resolve(handoffId: string, input: BrowserHandoffResolveInput): BrowserHandoffView;
   abortAll(reason?: string): void;
 };
+type BrowserVncTarget = {
+  readonly host: string;
+  readonly port: number;
+};
 type BrowserServiceBundle = {
   readonly sessions: BrowserSessionsLike;
   readonly handoffs: BrowserHandoffsLike;
   readonly screenshot?: BrowserScreenshotFn;
+  readonly vnc?: BrowserVncTarget;
 };
 type FlatBrowserRuntime = BrowserSessionsLike & {
   readonly pendingHandoff?: () => BrowserHandoffView | null;
   readonly resolveHandoff?: (handoffId: string, input: BrowserHandoffResolveInput) => BrowserHandoffView;
   readonly abort?: () => void;
   readonly screenshot?: BrowserScreenshotFn;
+  readonly vnc?: BrowserVncTarget;
 };
 import type { UiMessage } from "./projection.js";
 import type { WebRequestStore } from "./store.js";
@@ -1035,13 +1042,18 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
         abortAll: () => flat.abort?.(),
       },
       ...(flat.screenshot === undefined ? {} : { screenshot: flat.screenshot }),
+      ...(flat.vnc === undefined ? {} : { vnc: flat.vnc }),
     };
   };
   const browserStatus = (): BrowserStatusSnapshot => {
     const browser = browserBundle();
     if (browser === undefined) return unconfiguredBrowserStatus();
     const status = browser.sessions.status();
-    return { ...status, pendingHandoff: status.pendingHandoff ?? browser.handoffs.pendingHandoff() };
+    return {
+      ...status,
+      pendingHandoff: status.pendingHandoff ?? browser.handoffs.pendingHandoff(),
+      ...(status.vncAvailable === undefined && browser.vnc !== undefined ? { vncAvailable: true } : {}),
+    };
   };
   const browserConfigured = (reply: FastifyReply): boolean => {
     if (browserBundle() !== undefined) return true;
@@ -1135,7 +1147,11 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
       rejectUpgrade(socket, 400, "Bad Request");
       return;
     }
-    if (parsedUrl.pathname !== "/api/v1/browser/ws" && parsedUrl.pathname !== "/api/v1/browser/stream") {
+    if (
+      parsedUrl.pathname !== "/api/v1/browser/ws"
+      && parsedUrl.pathname !== "/api/v1/browser/stream"
+      && parsedUrl.pathname !== "/api/v1/browser/vnc"
+    ) {
       rejectUpgrade(socket, 404, "Not Found");
       return;
     }
@@ -1158,6 +1174,48 @@ export async function createWebServer(options: WebServerOptions): Promise<Fastif
       rejectUpgrade(socket, 503, "Service Unavailable");
       return;
     }
+
+    if (parsedUrl.pathname === "/api/v1/browser/vnc") {
+      const vnc = browser.vnc;
+      if (vnc === undefined) {
+        rejectUpgrade(socket, 503, "Service Unavailable");
+        return;
+      }
+      const ws = acceptWebSocketUpgrade(req, socket, head, {
+        subprotocol: "binary",
+        maxIncomingBytes: 2 * 1024 * 1024,
+        maxBackpressureBytes: 0,
+      });
+      if (ws === null) {
+        rejectUpgrade(socket, 400, "Bad Request");
+        return;
+      }
+      activeWsConnections.add(ws);
+      const releaseVncViewer = browser.sessions.addVncViewer?.();
+      let released = false;
+      const onDone = () => {
+        if (released) return;
+        released = true;
+        activeWsConnections.delete(ws);
+        releaseVncViewer?.();
+      };
+      ws.onClose = onDone;
+      void (async () => {
+        try {
+          await browser.sessions.ensureStarted?.();
+          if (ws.isClosed()) {
+            onDone();
+            return;
+          }
+          await bridgeWsToVncTcp(ws, { host: vnc.host, port: vnc.port, onClose: onDone });
+        } catch {
+          ws.close(1011);
+          onDone();
+        }
+      })();
+      return;
+    }
+
     const ws = acceptWebSocketUpgrade(req, socket, head);
     if (ws === null) {
       rejectUpgrade(socket, 400, "Bad Request");

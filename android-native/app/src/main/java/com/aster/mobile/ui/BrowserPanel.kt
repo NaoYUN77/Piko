@@ -1,6 +1,12 @@
 package com.aster.mobile.ui
 
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -511,9 +517,13 @@ fun BrowserWindowSheet(
         else -> "starting"
     }
     val interactive = pendingHandoff != null || mode == "awaiting_human" || mode == "human_takeover"
+    val vncInteractive = mode != "agent_running"
     val agentBusy = mode == "agent_running" || mode == "awaiting_human"
     val primaryAction = resolveBrowserPrimaryAction(mode, pendingHandoff != null)
     val imeVisible = WindowInsets.isImeVisible
+    val uiState by vm.ui.collectAsState()
+    val canUseVnc = status.vncAvailable && uiState.baseUrl.isNotBlank()
+    var useVnc by remember(status.vncAvailable) { mutableStateOf(canUseVnc) }
 
     BackHandler(onBack = onClose)
 
@@ -562,6 +572,14 @@ fun BrowserWindowSheet(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (canUseVnc) {
+                    SegmentedCapsule(
+                        options = listOf("VNC", "截帧"),
+                        selected = if (useVnc) 0 else 1,
+                        onSelect = { useVnc = it == 0 },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Box(
                     Modifier
                         .size(32.dp)
@@ -745,21 +763,35 @@ fun BrowserWindowSheet(
                 }
             }
 
-            // Full-width live viewport.
-            LiveStage(
-                vm = vm,
-                interactive = interactive,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, Piko.border, RoundedCornerShape(10.dp))
-                    .background(Piko.shell),
-            )
+            // Full-width live viewport (VNC WebView when available, or native CDP screencast).
+            if (useVnc && canUseVnc) {
+                VncWebViewStage(
+                    baseUrl = uiState.baseUrl,
+                    interactive = vncInteractive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Piko.border, RoundedCornerShape(10.dp))
+                        .background(Piko.shell),
+                )
+            } else {
+                LiveStage(
+                    vm = vm,
+                    interactive = interactive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Piko.border, RoundedCornerShape(10.dp))
+                        .background(Piko.shell),
+                )
+            }
 
-            // Remote keyboard bar — type into the page / Backspace / Enter.
-            if (interactive) {
+            // Remote keyboard bar — type into the page / Backspace / Enter (VNC handles keyboard natively via canvas/toolbar).
+            if (interactive && !useVnc) {
                 RemoteKeyboardBar(vm)
             } else {
                 Spacer(
@@ -826,6 +858,42 @@ private fun RemoteKeyboardBar(vm: PikoViewModel) {
         SheetPill("退格") { vm.browserKey("Backspace", "Backspace") }
         SheetPill("回车") { vm.browserKey("Enter", "Enter") }
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun VncWebViewStage(
+    baseUrl: String,
+    interactive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val targetUrl = remember(baseUrl, interactive) {
+        val cleanBase = baseUrl.trimEnd('/')
+        "$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}"
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                setBackgroundColor(AndroidColor.parseColor("#0B0B0D"))
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.builtInZoomControls = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                webViewClient = WebViewClient()
+                isFocusable = true
+                isFocusableInTouchMode = true
+                loadUrl(targetUrl)
+            }
+        },
+        update = { webView ->
+            if (webView.url != targetUrl) {
+                webView.loadUrl(targetUrl)
+            }
+        },
+    )
 }
 
 @Composable

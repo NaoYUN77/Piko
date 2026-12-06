@@ -82,6 +82,7 @@ export type BrowserStatusSnapshot = {
   readonly pendingHandoff: BrowserHandoffView | null;
   readonly tabs?: readonly BrowserTabInfo[];
   readonly targetFps?: number;
+  readonly vncAvailable?: boolean;
   readonly updatedAt: number;
 };
 
@@ -204,6 +205,14 @@ export function browserWsUrl(baseUrl: string, maxWidth?: number): string {
     : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${trimmed}`;
   const path = `${wsBase}/api/v1/browser/ws`;
   return maxWidth !== undefined ? `${path}?maxWidth=${Math.round(maxWidth)}` : path;
+}
+
+export function browserVncWsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  const wsBase = /^https?:/i.test(trimmed)
+    ? trimmed.replace(/^http/i, "ws")
+    : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${trimmed}`;
+  return `${wsBase}/api/v1/browser/vnc`;
 }
 
 export function navigateBrowser(action: "back" | "forward" | "reload"): Promise<BrowserStatusSnapshot> {

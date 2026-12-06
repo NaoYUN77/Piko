@@ -65,6 +65,7 @@ export type BrowserStatusSnapshot = {
   readonly pendingHandoff: BrowserHandoffView | null;
   readonly tabs?: readonly BrowserTabInfo[];
   readonly targetFps?: number;
+  readonly vncAvailable?: boolean;
   readonly updatedAt: number;
 };
 

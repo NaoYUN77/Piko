@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
+  ClipboardPaste,
   MousePointer2,
   Power,
   Trash2,
@@ -23,6 +24,7 @@ import {
   useBrowserStreamViewer,
 } from "@/store/browser";
 import { BrowserViewport } from "./BrowserViewport";
+import { BrowserVncViewport } from "./BrowserVncViewport";
 
 const MODE_META: Record<
   BrowserControlMode | "starting",
@@ -44,16 +46,42 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
   const [busy, setBusy] = useState<
     "takeover" | "shot" | "reset" | "close" | "handoff" | null
   >(null);
+  const vncAvailable = status?.vncAvailable !== false;
+  const [renderer, setRenderer] = useState<"vnc" | "screencast">(vncAvailable ? "vnc" : "screencast");
+  const vncApiRef = useRef<{ pasteText: (text: string) => void; focus: () => void } | null>(null);
+  const handleVncApi = useCallback(
+    (api: { pasteText: (text: string) => void; focus: () => void } | null) => {
+      vncApiRef.current = api;
+    },
+    [],
+  );
 
-  // 仅在放大窗打开期间按 1280px 清晰度订阅实时推流，关闭后自动释放观看者。
-  useBrowserStreamViewer(1280);
+  // 仅在降级截帧模式时订阅 1280px CDP JPEG 推流；VNC 模式直接走原生 RFB 流，避免双重带宽占用。
+  useBrowserStreamViewer(1280, renderer === "screencast");
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onMinimize();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        toast.info("剪贴板为空");
+        return;
+      }
+      vncApiRef.current?.pasteText(text);
+      vncApiRef.current?.focus();
+      toast.success("已同步剪贴板到远程浏览器（Ctrl+V 粘贴）");
+    } catch {
+      toast.error("浏览器未授予剪贴板读取权限");
+    }
+  };
+
+  const vncInteractive = mode !== "agent_running";
+
+  return () => window.removeEventListener("keydown", onKeyDown);
   }, [onMinimize]);
 
   const connected = status?.connected === true;
@@ -134,6 +162,23 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
       toast.info("已关闭浏览器（登录态已保留）");
     });
 
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        toast.info("剪贴板为空");
+        return;
+      }
+      vncApiRef.current?.pasteText(text);
+      vncApiRef.current?.focus();
+      toast.success("已同步剪贴板到远程浏览器（Ctrl+V 粘贴）");
+    } catch {
+      toast.error("浏览器未授予剪贴板读取权限");
+    }
+  };
+
+  const vncInteractive = mode !== "agent_running";
+
   return (
     <div
       role="dialog"
@@ -163,6 +208,34 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
                   <span className={cn("size-1.5 shrink-0 rounded-full", meta.dot)} aria-hidden />
                   <span className="text-[11px] font-medium text-text-secondary">{meta.label}</span>
                 </span>
+                {vncAvailable && (
+                  <div className="inline-flex shrink-0 rounded-full border border-border bg-card p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setRenderer("vnc")}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors",
+                        renderer === "vnc"
+                          ? "bg-selected text-foreground"
+                          : "text-text-muted hover:text-foreground",
+                      )}
+                    >
+                      VNC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenderer("screencast")}
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors",
+                        renderer === "screencast"
+                          ? "bg-selected text-foreground"
+                          : "text-text-muted hover:text-foreground",
+                      )}
+                    >
+                      截帧
+                    </button>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -205,6 +278,17 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
                 >
                   <MousePointer2 className="size-3.5" aria-hidden />
                   <span>{mode === "human_takeover" ? "交回 Agent 接管" : "人工接管"}</span>
+                </button>
+              )}
+              {renderer === "vnc" && vncInteractive && (
+                <button
+                  type="button"
+                  onClick={() => void handlePasteClipboard()}
+                  title="把本机剪贴板文字同步到远程浏览器"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-selected sm:px-3"
+                >
+                  <ClipboardPaste className="size-3.5" aria-hidden />
+                  <span className="hidden sm:inline">同步剪贴板</span>
                 </button>
               )}
               <button
@@ -252,7 +336,16 @@ function BrowserWindowModalContent({ onMinimize }: { onMinimize: () => void }) {
 
         {/* Full-Width Embedded Remote Chromium Window */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2 sm:p-3">
-          <BrowserViewport variant="workbench" />
+          {renderer === "vnc" ? (
+            <BrowserVncViewport
+              interactive={vncInteractive}
+              resizeSession
+              onReadyApi={handleVncApi}
+              onFallbackToScreencast={() => setRenderer("screencast")}
+            />
+          ) : (
+            <BrowserViewport variant="workbench" />
+          )}
         </div>
       </div>
     </div>

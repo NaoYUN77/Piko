@@ -384,14 +384,14 @@ export const useBrowserStore = create<BrowserLiveState>((set, get) => ({
  * 挂载期间声明「我在看实时画面」：第一个观看者开启实时推流（WS 二进制优先 + SSE 回退 + 截图兜底），
  * 最后一个离开时中止（服务端同步停止 CDP Screencast 节能）。
  */
-export function useBrowserStreamViewer(maxWidth = 1280): void {
+export function useBrowserStreamViewer(maxWidth = 1280, enabled = true): void {
   const baseUrl = useConnectionStore((state) => state.baseUrl);
   useEffect(() => {
-    if (baseUrl === "") return;
+    if (!enabled || baseUrl === "") return;
     const store = useBrowserStore.getState();
     store.acquireViewer(baseUrl, maxWidth);
     return () => {
       useBrowserStore.getState().releaseViewer(baseUrl);
     };
-  }, [baseUrl, maxWidth]);
+  }, [baseUrl, enabled, maxWidth]);
 }

@@ -263,6 +263,8 @@ export type BrowserConfig = {
   readonly cdp: string;
   readonly controlUrl?: string;
   readonly idleStopMs?: number;
+  readonly vncHost?: string;
+  readonly vncPort?: number;
 };
 
 export function readBrowserConfig(env: NodeJS.ProcessEnv = process.env): BrowserConfig | undefined {
@@ -307,10 +309,31 @@ export function readBrowserConfig(env: NodeJS.ProcessEnv = process.env): Browser
     }
   }
 
+  const rawVncPort = env.AGENT_BROWSER_VNC_PORT?.trim();
+  let vncPort: number | undefined;
+  if (rawVncPort !== undefined && rawVncPort !== "") {
+    if (!/^\d+$/.test(rawVncPort)) {
+      throw new ConfigurationError("AGENT_BROWSER_VNC_PORT must be a port number between 0 and 65535");
+    }
+    const parsedPort = Number(rawVncPort);
+    if (!Number.isSafeInteger(parsedPort) || parsedPort > 65_535) {
+      throw new ConfigurationError("AGENT_BROWSER_VNC_PORT must be a port number between 0 and 65535");
+    }
+    if (parsedPort > 0) vncPort = parsedPort;
+  } else if (controlUrl !== undefined) {
+    vncPort = 5900;
+  }
+  const rawVncHost = env.AGENT_BROWSER_VNC_HOST?.trim();
+  const vncHost = vncPort !== undefined
+    ? (rawVncHost && rawVncHost !== "" ? rawVncHost : "127.0.0.1")
+    : undefined;
+
   return {
     cdp: raw,
     ...(controlUrl === undefined ? {} : { controlUrl }),
     ...(idleStopMs === undefined ? {} : { idleStopMs }),
+    ...(vncHost === undefined ? {} : { vncHost }),
+    ...(vncPort === undefined ? {} : { vncPort }),
   };
 }
 

@@ -328,8 +328,8 @@ test("scripts/browser-launcher.mjs exposes /status, /start (xvfb-run + profile),
   const base = `http://127.0.0.1:${addr.port}`;
 
   try {
-    const s0 = await (await fetch(`${base}/status`)).json() as { running: boolean; pid: number | null; cdpReady: boolean };
-    assert.deepEqual(s0, { running: false, pid: null, cdpReady: false });
+    const s0 = await (await fetch(`${base}/status`)).json() as { running: boolean; pid: number | null; cdpReady: boolean; vncReady: boolean; vncPort: number | null };
+    assert.deepEqual(s0, { running: false, pid: null, cdpReady: false, vncReady: false, vncPort: null });
 
     const started = await (await fetch(`${base}/start`, { method: "POST" })).json() as { ok: boolean; running: boolean; pid: number };
     assert.equal(started.ok, true);
@@ -363,6 +363,8 @@ test("readBrowserConfig parses optional AGENT_BROWSER_CONTROL_URL and BROWSER_ID
       cdp: "http://127.0.0.1:9222",
       controlUrl: "http://127.0.0.1:9223",
       idleStopMs: 180000,
+      vncHost: "127.0.0.1",
+      vncPort: 5900,
     },
   );
   assert.throws(

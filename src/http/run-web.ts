@@ -97,7 +97,7 @@ export async function runWebMode(
   let browser: { sessions: BrowserSessionManager; handoffs: BrowserHandoffService; screenshot: () => Promise<{
     readonly mimeType: string; readonly data: string; readonly url: string; readonly title: string;
     readonly width: number; readonly height: number;
-  } | null> } | undefined;
+  } | null>; vnc?: { readonly host: string; readonly port: number } } | undefined;
   let modelVersion = 0;
   let runtime: { notifyModelChanged: () => void } | undefined;
   let runtimeHost: RuntimeHost | undefined;
@@ -187,11 +187,15 @@ export async function runWebMode(
       browserModule = await import("../browser/index.js");
       const { CdpBrowserClient, BrowserSessionManager, BrowserHandoffService } = browserModule;
       const browserCdpEndpoint = config.browser.cdp;
+      const vncTarget = config.browser.vncHost !== undefined && config.browser.vncPort !== undefined
+        ? { host: config.browser.vncHost, port: config.browser.vncPort }
+        : undefined;
       const sessions = new BrowserSessionManager({
         configured: true,
         clientFactory: () => new CdpBrowserClient({ endpoint: browserCdpEndpoint }),
         ...(config.browser.controlUrl === undefined ? {} : { controlUrl: config.browser.controlUrl }),
         ...(config.browser.idleStopMs === undefined ? {} : { idleStopMs: config.browser.idleStopMs }),
+        ...(vncTarget === undefined ? {} : { vncAvailable: true }),
       });
       const handoffs = new BrowserHandoffService({
         hub,
@@ -208,6 +212,7 @@ export async function runWebMode(
         sessions,
         handoffs,
         screenshot: () => sessions.captureScreenshot({ quality: 70 }),
+        ...(vncTarget === undefined ? {} : { vnc: vncTarget }),
       };
     }
 
