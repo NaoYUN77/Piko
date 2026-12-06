@@ -257,16 +257,4 @@ export class SqliteResourceLeaseStore {
     }
     throw new RuntimeError("LEASE_NOT_HELD", "the lease is held by a different run");
   }
-
-  #transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
-  }
 }

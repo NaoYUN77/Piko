@@ -414,16 +414,4 @@ export class SqliteRuntimeEventStore {
     }
     throw new RuntimeError("EVENT_STATE_CONFLICT", `event is ${row.status}, not leased`);
   }
-
-  #transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
-  }
 }

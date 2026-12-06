@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { withTransaction } from "../sqlite.js";
+import { STORE_PRAGMAS, withTransaction } from "../sqlite.js";
 import {
   NO_REPORT,
   ROUTINE_SCHEMA_SQL,
@@ -117,7 +117,7 @@ export class SqliteRoutineStore {
   constructor(path: string, options: { readonly now?: () => Date } = {}) {
     this.#db = new DatabaseSync(path);
     this.#now = options.now ?? (() => new Date());
-    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+    this.#db.exec(`${STORE_PRAGMAS}\nPRAGMA busy_timeout = 5000;\nPRAGMA foreign_keys = ON;`);
     for (const statement of ROUTINE_SCHEMA_SQL) this.#db.exec(statement);
   }
 
@@ -399,18 +399,6 @@ export class SqliteRoutineStore {
 
   private now(): Date {
     return this.#now();
-  }
-
-  private transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
   }
 }
 

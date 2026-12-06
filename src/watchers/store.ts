@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { withTransaction } from "../sqlite.js";
+import { STORE_PRAGMAS, withTransaction } from "../sqlite.js";
 import {
   WATCH_REASON_CODES,
   WATCH_SCHEMA_SQL,
@@ -163,7 +163,7 @@ export class SqliteWatchStore implements WatchRuntimeStore {
       return;
     }
     this.#db.exec(`
-      PRAGMA journal_mode = WAL;
+      ${STORE_PRAGMAS}
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
     `);
@@ -601,17 +601,5 @@ export class SqliteWatchStore implements WatchRuntimeStore {
 
   wake(): void {
     for (const listener of [...this.#listeners]) listener();
-  }
-
-  #transaction<T>(operation: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = operation();
-      this.#db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
   }
 }
