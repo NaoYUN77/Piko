@@ -64,6 +64,8 @@ export type BrowserSessionOptions = {
   readonly clientFactory?: () => Promise<CdpBrowserClient> | CdpBrowserClient;
   readonly controlUrl?: string;
   readonly idleStopMs?: number;
+  /** Whether a TigerVNC endpoint is configured for full-screen noVNC streaming. */
+  readonly vncAvailable?: boolean;
   readonly controlFetch?: typeof fetch;
 };
 
@@ -102,7 +104,9 @@ export class BrowserSessionManager {
   private readonly controlUrl: string | undefined;
   private readonly idleStopMs: number;
   private readonly explicitIdleStop: boolean;
+  private readonly vncAvailable: boolean;
   private readonly controlFetch: typeof fetch;
+  private vncViewers = 0;
 
   private activeClient: CdpBrowserClient | null = null;
   private clientPromise: Promise<CdpBrowserClient | null> | null = null;
@@ -139,6 +143,7 @@ export class BrowserSessionManager {
     this.controlUrl = trimmedControl ? trimmedControl : undefined;
     this.explicitIdleStop = opts.idleStopMs !== undefined;
     this.idleStopMs = opts.idleStopMs ?? DEFAULT_IDLE_STOP_MS;
+    this.vncAvailable = opts.vncAvailable === true;
     this.controlFetch = opts.controlFetch ?? fetch;
   }
 
@@ -269,6 +274,21 @@ export class BrowserSessionManager {
     return () => {
       this.viewers.delete(onFrame);
       void this.syncScreencast();
+    };
+  }
+
+  /** Track an active noVNC viewer so idle auto-stop stays paused while the user is watching. */
+  addVncViewer(): () => void {
+    this.vncViewers += 1;
+    this.clearIdleTimer();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.vncViewers = Math.max(0, this.vncViewers - 1);
+      if (this.vncViewers === 0) {
+        this.scheduleIdleStopIfEligible();
+      }
     };
   }
 
@@ -536,6 +556,7 @@ export class BrowserSessionManager {
       steps: [...this.steps],
       pendingHandoff: this.pendingHandoffView,
       targetFps: interactive ? INTERACTIVE_FPS : WATCH_FPS,
+      ...(this.vncAvailable ? { vncAvailable: true } : {}),
       updatedAt: Date.now(),
     };
   }
@@ -639,6 +660,7 @@ export class BrowserSessionManager {
     if (this.lease !== null || this.waiters.length > 0) return;
     if (this.controlMode !== "idle") return;
     if (this.pendingHandoffView !== null) return;
+    if (this.vncViewers > 0) return;
 
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -648,7 +670,8 @@ export class BrowserSessionManager {
         this.lease !== null ||
         this.waiters.length > 0 ||
         this.controlMode !== "idle" ||
-        this.pendingHandoffView !== null
+        this.pendingHandoffView !== null ||
+        this.vncViewers > 0
       ) {
         return;
       }

@@ -35,6 +35,9 @@ const UsagePage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
+const VncStandalonePage = lazy(() =>
+  import("@/features/browser/VncStandalonePage").then((m) => ({ default: m.VncStandalonePage })),
+);
 
 // 按需浮层：仅当确实需要展示时才下载对应 chunk。
 const LazyBrowserWindowModal = lazy(() =>
@@ -245,6 +248,7 @@ export function App() {
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/settings/models" element={<SettingsPage />} />
         </Route>
+        <Route path="/vnc" element={<Suspense fallback={null}><VncStandalonePage /></Suspense>} />
         <Route path="/setup" element={<Navigate to="/settings" replace />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

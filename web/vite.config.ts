@@ -46,7 +46,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       // 本地联调走同源代理，避免在开发机上额外配置 CORS。
       proxy: {
-        "/api": { target: backend, changeOrigin: false },
+        "/api": { target: backend, changeOrigin: false, ws: true },
       },
     },
     preview: { port: 4173, strictPort: true },
@@ -96,6 +96,7 @@ export default defineConfig(({ mode }) => {
             ) {
               return "vendor-markdown";
             }
+            if (id.includes("@novnc")) return "vendor-novnc";
             if (id.includes("@radix-ui")) return "vendor-radix";
             if (id.includes("lucide-react")) return "vendor-icons";
             if (id.includes("zod")) return "vendor-zod";

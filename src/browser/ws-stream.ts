@@ -3,8 +3,17 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_INCOMING_FRAME_BYTES = 64 * 1024;
-const MAX_BACKPRESSURE_BYTES = 512 * 1024;
+const DEFAULT_MAX_INCOMING_FRAME_BYTES = 64 * 1024;
+const DEFAULT_MAX_BACKPRESSURE_BYTES = 512 * 1024;
+
+export type WsUpgradeOptions = {
+  /** Optional Sec-WebSocket-Protocol value to echo back when offered by the client (e.g. "binary" for noVNC). */
+  readonly subprotocol?: string;
+  /** Maximum incoming single-message bytes (defaults to 64 KiB; raise for VNC clipboard transfers). */
+  readonly maxIncomingBytes?: number;
+  /** Drop sendBinary when socket buffer exceeds this threshold; set 0 to never drop (for stateful byte streams like RFB). */
+  readonly maxBackpressureBytes?: number;
+};
 
 export type WsConnection = {
   readonly sendBinary: (payload: Buffer) => boolean;
@@ -13,7 +22,10 @@ export type WsConnection = {
   readonly sendPing: () => void;
   readonly close: (code?: number) => void;
   readonly isClosed: () => boolean;
+  readonly writableLength: () => number;
   onText: ((text: string) => void) | null;
+  onBinary: ((payload: Buffer) => void) | null;
+  onDrain: (() => void) | null;
   onClose: (() => void) | null;
 };
 
@@ -50,15 +62,26 @@ export function acceptWebSocketUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer = Buffer.alloc(0),
+  options: WsUpgradeOptions = {},
 ): WsConnection | null {
   const upgrade = req.headers.upgrade;
   const key = req.headers["sec-websocket-key"];
   if (typeof upgrade !== "string" || upgrade.toLowerCase() !== "websocket") return null;
   if (typeof key !== "string" || key.trim() === "") return null;
 
+  const maxIncomingBytes = options.maxIncomingBytes ?? DEFAULT_MAX_INCOMING_FRAME_BYTES;
+  const maxBackpressureBytes = options.maxBackpressureBytes ?? DEFAULT_MAX_BACKPRESSURE_BYTES;
+
   const accept = createHash("sha1")
     .update(`${key.trim()}${WS_MAGIC_GUID}`)
     .digest("base64");
+
+  const offeredProtocols = typeof req.headers["sec-websocket-protocol"] === "string"
+    ? req.headers["sec-websocket-protocol"].split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const chosenProtocol = options.subprotocol !== undefined && offeredProtocols.includes(options.subprotocol)
+    ? options.subprotocol
+    : undefined;
 
   socket.write(
     [
@@ -66,6 +89,7 @@ export function acceptWebSocketUpgrade(
       "Upgrade: websocket",
       "Connection: Upgrade",
       `Sec-WebSocket-Accept: ${accept}`,
+      ...(chosenProtocol === undefined ? [] : [`Sec-WebSocket-Protocol: ${chosenProtocol}`]),
       "",
       "",
     ].join("\r\n"),
@@ -73,14 +97,16 @@ export function acceptWebSocketUpgrade(
 
   let closed = false;
   let recvBuffer: Buffer = Buffer.alloc(0);
+  let fragmentedOpcode: number | null = null;
+  let fragmentedChunks: Buffer[] = [];
+  let fragmentedBytes = 0;
 
   const conn: WsConnection = {
     sendBinary(payload: Buffer): boolean {
       if (closed || socket.destroyed) return false;
-      if (socket.writableLength > MAX_BACKPRESSURE_BYTES) return false;
+      if (maxBackpressureBytes > 0 && socket.writableLength > maxBackpressureBytes) return false;
       try {
-        socket.write(encodeWsFrame(0x2, payload));
-        return true;
+        return socket.write(encodeWsFrame(0x2, payload));
       } catch {
         markClosed();
         return false;
@@ -123,7 +149,10 @@ export function acceptWebSocketUpgrade(
       }
     },
     isClosed: () => closed,
+    writableLength: () => socket.writableLength,
     onText: null,
+    onBinary: null,
+    onDrain: null,
     onClose: null,
   };
 
@@ -136,10 +165,25 @@ export function acceptWebSocketUpgrade(
     }
   }
 
+  function dispatchMessage(opcode: number, payload: Buffer): void {
+    if (opcode === 0x1) {
+      try {
+        conn.onText?.(payload.toString("utf8"));
+      } catch {
+      }
+    } else if (opcode === 0x2) {
+      try {
+        conn.onBinary?.(payload);
+      } catch {
+      }
+    }
+  }
+
   function processBuffer(): void {
     while (recvBuffer.length >= 2) {
       const byte0 = recvBuffer[0]!;
       const byte1 = recvBuffer[1]!;
+      const fin = (byte0 & 0x80) !== 0;
       const opcode = byte0 & 0x0f;
       const masked = (byte1 & 0x80) !== 0;
       let payloadLen = byte1 & 0x7f;
@@ -152,7 +196,7 @@ export function acceptWebSocketUpgrade(
       } else if (payloadLen === 127) {
         if (recvBuffer.length < 10) return;
         const bigLen = recvBuffer.readBigUInt64BE(2);
-        if (bigLen > BigInt(MAX_INCOMING_FRAME_BYTES)) {
+        if (bigLen > BigInt(maxIncomingBytes)) {
           conn.close(1009);
           return;
         }
@@ -160,7 +204,7 @@ export function acceptWebSocketUpgrade(
         offset = 10;
       }
 
-      if (payloadLen > MAX_INCOMING_FRAME_BYTES) {
+      if (payloadLen > maxIncomingBytes) {
         conn.close(1009);
         return;
       }
@@ -197,10 +241,39 @@ export function acceptWebSocketUpgrade(
         }
         continue;
       }
-      if (opcode === 0x1) {
-        try {
-          conn.onText?.(payload.toString("utf8"));
-        } catch {
+      if (opcode === 0xa) {
+        continue;
+      }
+
+      if (opcode === 0x0) {
+        if (fragmentedOpcode === null) {
+          conn.close(1002);
+          return;
+        }
+        fragmentedBytes += payload.length;
+        if (fragmentedBytes > maxIncomingBytes) {
+          conn.close(1009);
+          return;
+        }
+        fragmentedChunks.push(payload);
+        if (fin) {
+          const fullOpcode = fragmentedOpcode;
+          const fullPayload = Buffer.concat(fragmentedChunks);
+          fragmentedOpcode = null;
+          fragmentedChunks = [];
+          fragmentedBytes = 0;
+          dispatchMessage(fullOpcode, fullPayload);
+        }
+        continue;
+      }
+
+      if (opcode === 0x1 || opcode === 0x2) {
+        if (fin) {
+          dispatchMessage(opcode, payload);
+        } else {
+          fragmentedOpcode = opcode;
+          fragmentedChunks = [payload];
+          fragmentedBytes = payload.length;
         }
       }
     }
@@ -209,11 +282,14 @@ export function acceptWebSocketUpgrade(
   socket.on("data", (chunk: Buffer) => {
     if (closed) return;
     recvBuffer = recvBuffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([recvBuffer, chunk]);
-    if (recvBuffer.length > MAX_INCOMING_FRAME_BYTES * 2) {
+    if (recvBuffer.length > maxIncomingBytes * 2) {
       conn.close(1009);
       return;
     }
     processBuffer();
+  });
+  socket.on("drain", () => {
+    if (!closed) conn.onDrain?.();
   });
   socket.on("close", markClosed);
   socket.on("end", markClosed);
