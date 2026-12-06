@@ -84,7 +84,7 @@ fun SettingsScreen(vm: PikoViewModel, ui: PikoViewModel.UiState) {
             Text("设置", color = Piko.foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             SegmentedCapsule(
-                options = listOf("常规设置", "模型与厂商"),
+                options = listOf("常规", "模型", "记忆"),
                 selected = subPage,
                 onSelect = { subPage = it },
             )
@@ -95,6 +95,12 @@ fun SettingsScreen(vm: PikoViewModel, ui: PikoViewModel.UiState) {
             // 100% native provider & role-routing page — no WebView.
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 ModelsConfigScreen(vm, ui)
+            }
+            return@Column
+        }
+        if (subPage == 2) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                MemoryScreen(vm, ui)
             }
             return@Column
         }

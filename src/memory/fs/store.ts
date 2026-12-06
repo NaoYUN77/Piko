@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
@@ -8,6 +8,7 @@ import {
   MemoryFsError,
   type Actor,
   type MemoryApply,
+  type MemoryFileEntry,
   type MemoryPath,
   type MemoryReadResult,
   type MemoryRender,
@@ -18,8 +19,10 @@ import {
 import {
   copyTree,
   diffTrees,
+  isTreeFile,
   readTreeFile,
   removeTreeFile,
+  safeRelativePath,
   scanTree,
   treeDigest,
   writeTreeFile,
@@ -47,7 +50,10 @@ export interface MemoryFs {
   applyStaging(staging: string, base: TreeManifest, options: { readonly actor: Actor; readonly reason: string }): Promise<MemoryApply | null>;
   restore(id: string): Promise<MemoryRestore>;
   revision(): number;
+  listFiles(): Promise<readonly MemoryFileEntry[]>;
   read(path: MemoryPath): Promise<MemoryReadResult>;
+  write(path: MemoryPath, content: string, options?: { readonly actor?: Actor; readonly reason?: string }): Promise<MemoryReadResult>;
+  remove(path: MemoryPath, options?: { readonly actor?: Actor; readonly reason?: string }): Promise<void>;
   search(query: string, limit?: number): Promise<readonly MemorySearchHit[]>;
 }
 
@@ -343,6 +349,26 @@ class DirectoryMemoryFs implements MemoryFs {
     return join(this.#root!, VERSIONS_DIR);
   }
 
+  async listFiles(): Promise<readonly MemoryFileEntry[]> {
+    await this.ensure();
+    const paths = await this.#markdownFiles(this.#root!);
+    const items: MemoryFileEntry[] = [];
+    for (const path of paths) {
+      const info = await stat(join(this.#root!, path)).catch(() => undefined);
+      if (info === undefined || !info.isFile()) continue;
+      items.push({
+        path,
+        bytes: info.size,
+        updatedAt: info.mtime.toISOString(),
+        isCore: path === INITIAL_INDEX,
+      });
+    }
+    return items.sort((left, right) => {
+      if (left.isCore !== right.isCore) return left.isCore ? -1 : 1;
+      return compareStrings(left.path, right.path);
+    });
+  }
+
   async read(path: MemoryPath): Promise<MemoryReadResult> {
     await this.ensure();
     if (typeof path !== "string" || path.trim() === "") {
@@ -350,6 +376,59 @@ class DirectoryMemoryFs implements MemoryFs {
     }
     const bytes = await readTreeFile(this.#root!, path);
     return { path, content: decodeUtf8(bytes, path), digest: sha256(bytes), bytes: bytes.byteLength };
+  }
+
+  async write(
+    path: MemoryPath,
+    content: string,
+    options: { readonly actor?: Actor; readonly reason?: string } = {},
+  ): Promise<MemoryReadResult> {
+    await this.ensure();
+    const relative = validateEditableMarkdownPath(path);
+    if (typeof content !== "string") {
+      throw new MemoryFsError("invalid-path", "content must be a string");
+    }
+    const encoded = Buffer.from(content, "utf8");
+    if (encoded.byteLength > MEMORY_LIMITS.maxFileBytes) {
+      throw new MemoryFsError("invalid-path", `file exceeds ${MEMORY_LIMITS.maxFileBytes} bytes limit`);
+    }
+    return this.#serialize(async () => {
+      const live = await scanTree(this.#root!);
+      const nextDigest = sha256(encoded);
+      if (live.get(relative) === nextDigest) {
+        return { path: relative, content, digest: nextDigest, bytes: encoded.byteLength };
+      }
+      const latest = await this.#latest();
+      if (latest === null || latest.digest !== treeDigest(live)) {
+        await this.#capture(options.actor ?? "owner", options.reason ?? "ui-edit", live);
+      }
+      await writeTreeFile(this.#root!, relative, encoded);
+      this.#revision += 1;
+      return { path: relative, content, digest: nextDigest, bytes: encoded.byteLength };
+    });
+  }
+
+  async remove(
+    path: MemoryPath,
+    options: { readonly actor?: Actor; readonly reason?: string } = {},
+  ): Promise<void> {
+    await this.ensure();
+    const relative = validateEditableMarkdownPath(path);
+    if (relative === INITIAL_INDEX) {
+      throw new MemoryFsError("invalid-path", `${INITIAL_INDEX} cannot be deleted`);
+    }
+    await this.#serialize(async () => {
+      if (!(await isTreeFile(this.#root!, relative))) {
+        throw new MemoryFsError("not-found", `${relative} does not exist`);
+      }
+      const live = await scanTree(this.#root!);
+      const latest = await this.#latest();
+      if (latest === null || latest.digest !== treeDigest(live)) {
+        await this.#capture(options.actor ?? "owner", options.reason ?? "ui-delete", live);
+      }
+      await removeTreeFile(this.#root!, relative);
+      this.#revision += 1;
+    });
   }
 
   async search(query: string, limit: number = MEMORY_LIMITS.queryLimit): Promise<readonly MemorySearchHit[]> {
@@ -413,6 +492,21 @@ class DirectoryMemoryFs implements MemoryFs {
 
 function isMarkdown(name: string): boolean {
   return name.toLowerCase().endsWith(".md");
+}
+
+function validateEditableMarkdownPath(raw: string): string {
+  if (typeof raw !== "string") {
+    throw new MemoryFsError("invalid-path", "path must be a non-empty relative markdown path");
+  }
+  const relative = safeRelativePath(raw.trim());
+  const segments = relative.split("/");
+  if (segments.some((segment) => segment.startsWith("."))) {
+    throw new MemoryFsError("invalid-path", `${relative} cannot reference hidden paths`);
+  }
+  if (!isMarkdown(segments[segments.length - 1] ?? "")) {
+    throw new MemoryFsError("invalid-path", `${relative} must end with .md`);
+  }
+  return relative;
 }
 
 function compareStrings(left: string, right: string): number {

@@ -1,5 +1,6 @@
-export { MEMORY_LIMITS } from "./fs/contracts.js";
+export { MEMORY_LIMITS, MemoryFsError, type MemoryFileEntry } from "./fs/contracts.js";
 export { createMemoryFs, type MemoryFs } from "./fs/store.js";
+export type { WorkingState } from "./contracts.js";
 export {
   createDreamingRunner,
   DREAMING_DEFAULTS,
@@ -216,6 +217,11 @@ export class MemoryIntegration {
     void this.#dreaming.start().catch((error: unknown) => {
       this.#log({ event: "dreaming.clock", action: "failed", code: safeCode(error) });
     });
+  }
+
+  async readWorkingState(context: Context = BACKGROUND_CONTEXT) {
+    if (this.#harness === undefined || this.#rootConversationId === undefined) return undefined;
+    return readWorking(this.#session(), this.#rootConversationId, context);
   }
 
   async prepareRequest(request: { readonly requestId: string; readonly text: string }, context: Context): Promise<PreparedRequest> {

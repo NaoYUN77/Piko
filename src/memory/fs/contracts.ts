@@ -7,6 +7,7 @@ export const MEMORY_LIMITS = {
   queryLimit: 20,
   searchSnippetChars: 160,
   snapshotLimit: 50,
+  maxFileBytes: 512 * 1024,
 } as const;
 
 export const DREAMING_DEFAULTS = {
@@ -48,6 +49,13 @@ export type MemoryReadResult = {
   readonly content: string;
   readonly digest: string;
   readonly bytes: number;
+};
+
+export type MemoryFileEntry = {
+  readonly path: MemoryPath;
+  readonly bytes: number;
+  readonly updatedAt: string;
+  readonly isCore: boolean;
 };
 
 export type MemorySnapshot = {
