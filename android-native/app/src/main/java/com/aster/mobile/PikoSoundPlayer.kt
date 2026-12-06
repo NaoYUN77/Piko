@@ -5,6 +5,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -12,130 +14,87 @@ import android.os.VibratorManager
 import android.util.Log
 import java.util.concurrent.Executors
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.roundToInt
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Pure-JVM acoustic chime synthesizer for in-app cue sounds.
- *
- * Uses natural exponential decay (higher overtones roll off faster than the fundamental,
- * like a struck crystal/marimba bar) with a click-free 5ms raised-cosine onset and
- * overlapping harmonic resonance between notes — avoiding flat trapezoidal "microwave beep"
- * plateaus.
+ * Pure-JVM fallback PCM tone generator (steady-level tones with clean click-free edges,
+ * no exponential decay). Used only when a device has no native system notification ringtone.
  */
 object PikoSynthesis {
 
     const val SAMPLE_RATE = 44_100
-
-    /** Peak amplitude (fraction of full scale) — crisp & audible without clipping. */
-    const val PEAK = 0.72
+    const val PEAK = 0.70
 
     enum class SoundCue { REPLY_DONE, ATTENTION, ERROR }
 
-    /** One acoustic strike placed on an overlapping timeline (ms). */
-    private data class Strike(
-        val freqHz: Double,
-        val startMs: Int,
-        val durationMs: Int,
-        val gain: Double,
-        val decayRate: Double,
-        val overtoneMix: Double = 0.22,
+    private data class Note(val freqHz: Double, val holdMs: Int, val gapMs: Int)
+
+    private val REPLY_DONE_NOTES = listOf(
+        Note(659.25, 140, 40),
+        Note(880.00, 160, 0),
     )
 
-    private val REPLY_DONE_STRIKES = listOf(
-        // Silky rising perfect-fifth crystal chime: F5 -> C6 (~440ms total)
-        Strike(freqHz = 698.46, startMs = 0, durationMs = 260, gain = 0.72, decayRate = 11.0),
-        Strike(freqHz = 1046.50, startMs = 95, durationMs = 345, gain = 1.00, decayRate = 8.2),
+    private val ATTENTION_NOTES = listOf(
+        Note(783.99, 140, 30),
+        Note(987.77, 140, 30),
+        Note(1174.66, 200, 0),
     )
 
-    private val ATTENTION_STRIKES = listOf(
-        // Clear, pleasant rising major triad: F5 -> A5 -> C6 (~580ms total)
-        Strike(freqHz = 698.46, startMs = 0, durationMs = 220, gain = 0.70, decayRate = 11.5),
-        Strike(freqHz = 880.00, startMs = 105, durationMs = 240, gain = 0.82, decayRate = 10.5),
-        Strike(freqHz = 1046.50, startMs = 215, durationMs = 365, gain = 1.00, decayRate = 7.8),
+    private val ERROR_NOTES = listOf(
+        Note(330.00, 140, 40),
+        Note(261.63, 160, 0),
     )
 
-    private val ERROR_STRIKES = listOf(
-        // Soft muted woody double-tap: D4 -> A3 (~360ms total)
-        Strike(freqHz = 293.66, startMs = 0, durationMs = 180, gain = 0.85, decayRate = 16.0, overtoneMix = 0.14),
-        Strike(freqHz = 220.00, startMs = 120, durationMs = 240, gain = 0.90, decayRate = 14.0, overtoneMix = 0.14),
-    )
-
-    private fun strikesFor(cue: SoundCue): List<Strike> = when (cue) {
-        SoundCue.REPLY_DONE -> REPLY_DONE_STRIKES
-        SoundCue.ATTENTION -> ATTENTION_STRIKES
-        SoundCue.ERROR -> ERROR_STRIKES
+    private fun notesFor(cue: SoundCue): List<Note> = when (cue) {
+        SoundCue.REPLY_DONE -> REPLY_DONE_NOTES
+        SoundCue.ATTENTION -> ATTENTION_NOTES
+        SoundCue.ERROR -> ERROR_NOTES
     }
 
-    /** Total rendered length in samples for a cue. */
-    fun sampleCount(cue: SoundCue): Int {
-        val totalMs = strikesFor(cue).maxOf { it.startMs + it.durationMs }
-        return totalMs * SAMPLE_RATE / 1000
-    }
+    fun sampleCount(cue: SoundCue): Int =
+        notesFor(cue).sumOf { it.holdMs + it.gapMs } * SAMPLE_RATE / 1000
 
-    /**
-     * Render a cue to 16-bit mono PCM at [SAMPLE_RATE], normalized cleanly to [PEAK].
-     */
     fun render(cue: SoundCue): ShortArray {
-        val totalSamples = sampleCount(cue)
-        val mix = DoubleArray(totalSamples)
-        val attackSamples = SAMPLE_RATE * 5 / 1000 // 5ms raised-cosine onset
-        val tailSamples = SAMPLE_RATE * 25 / 1000  // 25ms smooth tail fade-out
-
-        for (strike in strikesFor(cue)) {
-            val start = strike.startMs * SAMPLE_RATE / 1000
-            val count = strike.durationMs * SAMPLE_RATE / 1000
-            val omega = 2.0 * PI * strike.freqHz / SAMPLE_RATE
-            val limit = minOf(count, totalSamples - start)
-            for (i in 0 until limit) {
-                val tSec = i.toDouble() / SAMPLE_RATE
-                val attackEnv = if (i < attackSamples) {
-                    0.5 * (1.0 - cos(PI * i / attackSamples))
-                } else {
-                    1.0
-                }
-                val tailEnv = if (i > count - tailSamples) {
-                    (count - i).toDouble().coerceAtLeast(0.0) / tailSamples
-                } else {
-                    1.0
-                }
-                val h1 = sin(omega * i) * exp(-tSec * strike.decayRate)
-                val h2 = strike.overtoneMix * sin(2.0 * omega * i) * exp(-tSec * strike.decayRate * 2.4)
-                val h3 = (strike.overtoneMix * 0.27) * sin(3.0 * omega * i) * exp(-tSec * strike.decayRate * 4.2)
-                mix[start + i] += (h1 + h2 + h3) * attackEnv * tailEnv * strike.gain
-            }
-        }
-
-        var maxAbs = 0.0
-        for (sample in mix) {
-            val a = abs(sample)
-            if (a > maxAbs) maxAbs = a
-        }
-        val out = ShortArray(totalSamples)
-        if (maxAbs <= 1e-9) return out
-        val scale = Short.MAX_VALUE * PEAK / maxAbs
-        for (i in 0 until totalSamples) {
-            val scaled = (mix[i] * scale).roundToInt()
-                .coerceIn(Short.MIN_VALUE + 1, Short.MAX_VALUE - 1)
-            out[i] = scaled.toShort()
+        val out = ShortArray(sampleCount(cue))
+        var offset = 0
+        for (note in notesFor(cue)) {
+            val hold = note.holdMs * SAMPLE_RATE / 1000
+            renderSteadyNote(note.freqHz, out, offset, hold)
+            offset += hold + note.gapMs * SAMPLE_RATE / 1000
         }
         return out
+    }
+
+    private fun renderSteadyNote(freqHz: Double, out: ShortArray, offset: Int, count: Int) {
+        val edge = min(count / 4, SAMPLE_RATE * 10 / 1000)
+        val omega = 2.0 * PI * freqHz / SAMPLE_RATE
+        val scale = Short.MAX_VALUE * PEAK
+        for (i in 0 until count) {
+            val env = when {
+                i < edge -> i.toDouble() / edge
+                i >= count - edge -> (count - i).toDouble() / edge
+                else -> 1.0
+            }
+            val v = sin(omega * i) * env * scale
+            out[offset + i] = v.toInt().coerceIn(Short.MIN_VALUE + 1, Short.MAX_VALUE - 1).toShort()
+        }
     }
 }
 
 /**
- * Foreground cue player + haptics: synthesized [AudioTrack] crystal chimes plus
- * crisp haptics. Respects system Silent/Vibrate mode for live cues while keeping
- * Settings 「试听」 always audible via the media stream.
+ * Foreground cue player + haptics: plays the phone's normal native system notification
+ * sound ([RingtoneManager.TYPE_NOTIFICATION]) with steady normal volume (no synthetic decay),
+ * falling back to [AudioTrack] only if the device has no default notification ringtone.
  */
 class PikoSoundPlayer(context: Context) {
 
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(AsterKeepAliveService.PREFS_NAME, Context.MODE_PRIVATE)
     private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var activeRingtone: Ringtone? = null
 
     var soundEnabled: Boolean
         get() = prefs.getBoolean(PREF_SOUND_ENABLED, true)
@@ -155,51 +114,55 @@ class PikoSoundPlayer(context: Context) {
     /** Live SSE cue — honors the user's sound/haptic toggles and phone ringer mode. */
     fun play(cue: PikoSynthesis.SoundCue) = playInternal(cue, preview = false)
 
-    /** Settings 「试听」: always audible on the media stream so the user can judge the tone. */
+    /** Settings 「试听」: plays the phone's normal notification sound on the media stream. */
     fun preview(cue: PikoSynthesis.SoundCue) = playInternal(cue, preview = true)
 
     private fun playInternal(cue: PikoSynthesis.SoundCue, preview: Boolean) {
         if (soundEnabled || preview) {
             executor.execute {
-                runCatching { playPcm(PikoSynthesis.render(cue), preview) }
+                runCatching { playSystemOrFallback(cue, preview) }
                     .onFailure { Log.w(TAG, "Cue playback failed", it) }
             }
         }
         if (hapticsEnabled) vibrate(cue)
     }
 
-    private fun playPcm(samples: ShortArray, preview: Boolean) {
+    private fun playSystemOrFallback(cue: PikoSynthesis.SoundCue, preview: Boolean) {
         val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (!preview && am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
-            // Respect system Vibrate / Silent mode for live in-app cues.
             return
         }
-        // Preview always uses USAGE_MEDIA; live cues prefer USAGE_NOTIFICATION unless
-        // STREAM_NOTIFICATION is zeroed on OEM ROMs while media volume is audible.
         val useMediaStream = preview || (
             am != null &&
                 am.getStreamVolume(AudioManager.STREAM_NOTIFICATION) == 0 &&
                 am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0
             )
-        val usage = if (useMediaStream) {
-            AudioAttributes.USAGE_MEDIA
-        } else {
-            AudioAttributes.USAGE_NOTIFICATION
-        }
-        val contentType = if (useMediaStream) {
-            AudioAttributes.CONTENT_TYPE_MUSIC
-        } else {
-            AudioAttributes.CONTENT_TYPE_SONIFICATION
+        val attrs = AudioAttributes.Builder()
+            .setUsage(if (useMediaStream) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(if (useMediaStream) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ?: RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_NOTIFICATION)
+        if (uri != null) {
+            val ringtone = RingtoneManager.getRingtone(app, uri)
+            if (ringtone != null) {
+                runCatching { activeRingtone?.stop() }
+                activeRingtone = ringtone
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    ringtone.audioAttributes = attrs
+                }
+                ringtone.play()
+                return
+            }
         }
 
-        val byteCount = samples.size * 2
+        playFallbackPcm(PikoSynthesis.render(cue), attrs)
+    }
+
+    private fun playFallbackPcm(samples: ShortArray, attrs: AudioAttributes) {
         val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(usage)
-                    .setContentType(contentType)
-                    .build(),
-            )
+            .setAudioAttributes(attrs)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setSampleRate(PikoSynthesis.SAMPLE_RATE)
@@ -207,18 +170,15 @@ class PikoSoundPlayer(context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build(),
             )
-            .setBufferSizeInBytes(byteCount)
+            .setBufferSizeInBytes(samples.size * 2)
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
         try {
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                Log.w(TAG, "AudioTrack failed to initialize (state=${track.state})")
-                return
-            }
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
             val written = track.write(samples, 0, samples.size)
             if (written <= 0) return
             track.play()
-            Thread.sleep(samples.size * 1000L / PikoSynthesis.SAMPLE_RATE + 70)
+            Thread.sleep(samples.size * 1000L / PikoSynthesis.SAMPLE_RATE + 60)
         } finally {
             runCatching { track.stop() }
             runCatching { track.release() }
@@ -260,6 +220,8 @@ class PikoSoundPlayer(context: Context) {
     }
 
     fun close() {
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
         executor.shutdown()
     }
 

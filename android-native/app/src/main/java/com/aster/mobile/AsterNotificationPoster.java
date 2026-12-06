@@ -5,11 +5,11 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
@@ -23,16 +23,15 @@ import java.util.LinkedHashSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Unified heads-up notification poster shared by both {@link AsterKeepAliveService} and the
- * WorkManager {@link AsterSyncWorker} fallback. Uses {@code aster_alerts_v3} (IMPORTANCE_HIGH,
- * custom crystal chime sound, vibration, public lockscreen visibility) so replies and approvals
- * reliably pop up as floating banners in the background.
+ * Unified heads-up notification poster shared by {@link AsterKeepAliveService},
+ * {@link AsterSyncWorker}, and foreground SSE when backgrounded. Uses {@code aster_alerts_v4}
+ * (IMPORTANCE_HIGH, native system notification sound, vibration, public lockscreen visibility).
  */
 public final class AsterNotificationPoster {
 
     private static final String TAG = "AsterNotificationPoster";
-    /** v3 channel: fresh id so upgrading devices receive IMPORTANCE_HIGH + bespoke Piko chime. */
-    public static final String CHANNEL_ALERTS_V3 = "aster_alerts_v3";
+    /** v4 channel: fresh id so upgrading devices receive IMPORTANCE_HIGH + native system tone. */
+    public static final String CHANNEL_ALERTS_V4 = "aster_alerts_v4";
     private static final String CHANNEL_ALERTS_SILENT = "aster_alerts_silent";
     private static final long[] ALERT_VIBRATION = new long[]{0, 120, 80, 160};
     private static final int MAX_DEDUP_KEYS = 128;
@@ -41,11 +40,10 @@ public final class AsterNotificationPoster {
 
     private AsterNotificationPoster() {}
 
-    /**
-     * Cross-path deduplicated heads-up poster shared by foreground SSE (while backgrounded),
-     * {@link AsterKeepAliveService}, and {@link AsterSyncWorker} so a background reply pops up
-     * reliably once and never duplicates.
-     */
+    public static Uri systemNotificationSoundUri() {
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+    }
+
     public static boolean postDedup(Context context, String dedupKey, String title, String body) {
         if (dedupKey != null && !dedupKey.isEmpty() && !rememberKey(dedupKey)) {
             return false;
@@ -77,14 +75,6 @@ public final class AsterNotificationPoster {
         return true;
     }
 
-    public static Uri chimeUri(Context context) {
-        return new Uri.Builder()
-            .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-            .authority(context.getPackageName())
-            .appendPath(String.valueOf(R.raw.piko_chime))
-            .build();
-    }
-
     public static void post(Context context, String title, String body) {
         boolean muted = AsterKeepAliveService.prefs(context)
             .getBoolean(AsterKeepAliveService.PREF_MUTED, false);
@@ -108,7 +98,7 @@ public final class AsterNotificationPoster {
         }
         PendingIntent openApp = PendingIntent.getActivity(context, 0, launch, flags);
 
-        String channelId = muted ? CHANNEL_ALERTS_SILENT : CHANNEL_ALERTS_V3;
+        String channelId = muted ? CHANNEL_ALERTS_SILENT : CHANNEL_ALERTS_V4;
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_piko)
             .setContentTitle(title)
@@ -127,7 +117,7 @@ public final class AsterNotificationPoster {
         if (muted) {
             builder.setSilent(true);
         } else {
-            builder.setSound(chimeUri(context));
+            builder.setSound(systemNotificationSoundUri());
             builder.setVibrate(ALERT_VIBRATION);
             builder.setDefaults(NotificationCompat.DEFAULT_LIGHTS);
         }
@@ -144,20 +134,21 @@ public final class AsterNotificationPoster {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) return;
 
-        // Clean up older v2 channel so Settings only displays a single clean alert channel.
-        if (manager.getNotificationChannel("aster_alerts_v2") != null) {
-            manager.deleteNotificationChannel("aster_alerts_v2");
+        for (String legacy : new String[]{"aster_alerts_v2", "aster_alerts_v3"}) {
+            if (manager.getNotificationChannel(legacy) != null) {
+                manager.deleteNotificationChannel(legacy);
+            }
         }
 
-        if (manager.getNotificationChannel(CHANNEL_ALERTS_V3) == null) {
+        if (manager.getNotificationChannel(CHANNEL_ALERTS_V4) == null) {
             NotificationChannel alerts = new NotificationChannel(
-                CHANNEL_ALERTS_V3,
+                CHANNEL_ALERTS_V4,
                 "Piko 回复与提醒",
                 NotificationManager.IMPORTANCE_HIGH
             );
             alerts.setDescription("Piko 回答完成、敏感操作审批、定时提醒与后台任务横幅弹窗");
             alerts.setSound(
-                chimeUri(context),
+                systemNotificationSoundUri(),
                 new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
