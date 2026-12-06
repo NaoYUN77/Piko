@@ -496,6 +496,7 @@ private fun ConnectorOAuthSheet(
     var clientId by remember { mutableStateOf("") }
     var clientSecret by remember { mutableStateOf("") }
     var callbackInput by remember { mutableStateOf("") }
+    var showManualFallback by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var doneText by remember { mutableStateOf<String?>(null) }
@@ -534,7 +535,7 @@ private fun ConnectorOAuthSheet(
             }
             Spacer(Modifier.height(16.dp))
 
-            SheetLabel("Callback URL")
+            SheetLabel("回调地址（唯一，填到平台应用后台）")
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SheetField(
@@ -553,6 +554,13 @@ private fun ConnectorOAuthSheet(
                     }
                 }
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "所有连接器共用此回调地址（按当前部署服务器地址生成），Client ID 与 Client Secret 需在对应平台创建应用后填写。",
+                color = Piko.textMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
             Spacer(Modifier.height(12.dp))
 
             SheetLabel("Client ID")
@@ -621,32 +629,46 @@ private fun ConnectorOAuthSheet(
             }
             Spacer(Modifier.height(14.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Piko.hairline))
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
-            SheetLabel("手动回调 URL")
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SheetField(
-                    value = callbackInput,
-                    onValueChange = { callbackInput = it },
-                    placeholder = "授权完成后粘贴浏览器地址栏 URL",
-                    modifier = Modifier.weight(1f),
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { showManualFallback = !showManualFallback }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (showManualFallback) "收起手动完成授权" else "授权后未自动返回？展开粘贴浏览器地址",
+                    color = Piko.textMuted,
+                    fontSize = 11.5.sp,
                 )
-                Spacer(Modifier.width(8.dp))
-                PikoPillButton("提交", PillStyle.Outline, enabled = !busy && callbackInput.isNotBlank()) {
-                    busy = true
-                    errorText = null
-                    scope.launch {
-                        try {
-                            val api = vm.apiClient() ?: throw ApiException("OFFLINE", "尚未连接服务器")
-                            api.completeConnectorOAuth(card.id, callbackInput.trim())
-                            doneText = "授权完成"
-                            callbackInput = ""
-                            onChanged()
-                        } catch (e: Exception) {
-                            errorText = (e as? ApiException)?.message ?: "回调交换失败"
+            }
+            if (showManualFallback) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SheetField(
+                        value = callbackInput,
+                        onValueChange = { callbackInput = it },
+                        placeholder = "粘贴授权跳转后的完整地址（含 code 与 state）",
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    PikoPillButton("提交", PillStyle.Outline, enabled = !busy && callbackInput.isNotBlank()) {
+                        busy = true
+                        errorText = null
+                        scope.launch {
+                            try {
+                                val api = vm.apiClient() ?: throw ApiException("OFFLINE", "尚未连接服务器")
+                                api.completeConnectorOAuth(card.id, callbackInput.trim())
+                                doneText = "授权完成"
+                                callbackInput = ""
+                                onChanged()
+                            } catch (e: Exception) {
+                                errorText = (e as? ApiException)?.message ?: "回调交换失败"
+                            }
+                            busy = false
                         }
-                        busy = false
                     }
                 }
             }

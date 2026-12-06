@@ -47,7 +47,21 @@ export class ConnectorOAuthApps implements OAuthAppSource {
       throw new ConnectorError("CONNECTOR_INVALID_PROVIDER", "unsupported connector provider");
     }
     const all = await this.#readAll();
-    const next = { ...all, [provider]: record };
+    const existing = all[provider];
+    const merged: OAuthAppRecord = {
+      clientId: record.clientId,
+      ...(record.clientSecret !== undefined
+        ? { clientSecret: record.clientSecret }
+        : existing?.clientSecret !== undefined
+          ? { clientSecret: existing.clientSecret }
+          : {}),
+      ...(record.callbackBaseUrl !== undefined
+        ? { callbackBaseUrl: record.callbackBaseUrl }
+        : existing?.callbackBaseUrl !== undefined
+          ? { callbackBaseUrl: existing.callbackBaseUrl }
+          : {}),
+    };
+    const next = { ...all, [provider]: merged };
     await this.#writeAll(next);
   }
 
@@ -149,6 +163,17 @@ export function parseOAuthAppInput(body: unknown): OAuthAppRecord {
   };
 }
 
+export function isHttpIpOrLoopbackHost(hostname: string): boolean {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  if (bare === "localhost" || bare === "127.0.0.1" || bare === "::1") return true;
+  // IPv4 literal (e.g. self-hosted server public/private IP such as 43.138.154.136)
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(bare)) {
+    return bare.split(".").every((octet) => Number(octet) >= 0 && Number(octet) <= 255);
+  }
+  // IPv6 literal
+  return bare.includes(":") && /^[0-9a-fA-F:]+$/.test(bare);
+}
+
 function isSafeCallbackBase(raw: unknown): boolean {
   if (typeof raw !== "string") return false;
   try {
@@ -156,8 +181,7 @@ function isSafeCallbackBase(raw: unknown): boolean {
     if (url.username || url.password || url.hash || url.search) return false;
     if (url.pathname !== "" && url.pathname !== "/") return false;
     if (url.protocol === "https:") return true;
-    return url.protocol === "http:"
-      && (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]" || url.hostname === "::1");
+    return url.protocol === "http:" && isHttpIpOrLoopbackHost(url.hostname);
   } catch {
     return false;
   }

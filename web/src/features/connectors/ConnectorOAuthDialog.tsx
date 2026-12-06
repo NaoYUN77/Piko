@@ -69,6 +69,7 @@ export function ConnectorOAuthDialog({
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [manualUrl, setManualUrl] = useState("");
+  const [showManualFallback, setShowManualFallback] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -88,6 +89,7 @@ export function ConnectorOAuthDialog({
     setClientId("");
     setClientSecret("");
     setManualUrl("");
+    setShowManualFallback(false);
   }, [open, id]);
 
   if (!connector || !meta) return null;
@@ -192,13 +194,16 @@ export function ConnectorOAuthDialog({
 
           <div>
             <span className="mb-1 block text-xs font-medium text-text-secondary">
-              Callback URL
+              回调地址（唯一，填到平台应用后台）
             </span>
             {callbackUrl !== "" ? (
               <CopyableUrl value={callbackUrl} />
             ) : (
               <div className="h-8 animate-pulse rounded-lg bg-shell" />
             )}
+            <p className="mt-1 text-[11px] leading-relaxed text-text-muted">
+              按当前部署服务器地址自动生成，所有连接器共用这一个回调地址；Client ID 与 Client Secret 请在对应平台开发者后台创建应用后填写。
+            </p>
           </div>
 
           <div>
@@ -240,28 +245,34 @@ export function ConnectorOAuthDialog({
             {saving || connectMutation.isPending ? "处理中…" : "保存并前往授权"}
           </Button>
 
-          <div className="border-t border-hairline pt-3">
-            <span className="mb-1 block text-xs font-medium text-text-secondary">
-              手动回调 URL
-            </span>
-            <div className="flex items-center gap-1.5">
-              <Input
-                value={manualUrl}
-                onChange={(event) => setManualUrl(event.target.value)}
-                placeholder="授权后粘贴浏览器地址栏中的回调 URL"
-                className="h-9 flex-1 font-mono text-xs"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 shrink-0 rounded-full px-3.5 text-xs"
-                disabled={manualUrl.trim() === "" || submitting}
-                onClick={() => void handleCompleteManual()}
-              >
-                {submitting ? "提交中…" : "提交"}
-              </Button>
-            </div>
+          <div className="border-t border-hairline pt-2.5">
+            <button
+              type="button"
+              className="text-[11px] text-text-muted transition-colors hover:text-foreground"
+              onClick={() => setShowManualFallback((prev) => !prev)}
+            >
+              {showManualFallback ? "收起手动完成授权" : "授权后未自动返回？展开粘贴浏览器地址"}
+            </button>
+            {showManualFallback && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <Input
+                  value={manualUrl}
+                  onChange={(event) => setManualUrl(event.target.value)}
+                  placeholder="粘贴授权跳转后的完整地址（含 code 与 state）"
+                  className="h-9 flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 shrink-0 rounded-full px-3.5 text-xs"
+                  disabled={manualUrl.trim() === "" || submitting}
+                  onClick={() => void handleCompleteManual()}
+                >
+                  {submitting ? "提交中…" : "提交"}
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       </DialogContent>
