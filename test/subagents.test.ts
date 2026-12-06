@@ -960,3 +960,123 @@ test("approvalWaitTimeoutMs exits ephemeral sub-agent cleanly with needs_approva
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("spawn_subagent({ browser: true }) auto-enables write kind and attaches all browser_* and secret tools", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aster-subagents-browser-flag-"));
+  const workspace = join(dir, "workspace");
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "m1" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  const secretsStub = defineExtension({
+    name: "secrets-stub",
+    tools: [
+      Object.assign(defineTool({
+        name: "request_secret_injection",
+        description: "stub",
+        parameters: obj({}),
+        replay: "safe",
+        execute: async () => ({ output: [{ type: "text", text: "ok" }] }),
+      }), { governance: { source: { kind: "builtin" as const, extension: "secrets" }, trust: "trusted" as const, authz: "read" as const } }),
+      Object.assign(defineTool({
+        name: "list_available_secrets",
+        description: "stub",
+        parameters: obj({}),
+        replay: "safe",
+        execute: async () => ({ output: [{ type: "text", text: "[]" }] }),
+      }), { governance: { source: { kind: "builtin" as const, extension: "secrets" }, trust: "trusted" as const, authz: "read" as const } }),
+    ],
+  });
+
+  const grantedLog: Array<{ kind: string; tools: string[] }> = [];
+  const manager = new SubagentManager({
+    dataDir: dir,
+    workspace,
+    models,
+    defaultModel: { provider: "faux", modelId: "m1" },
+    extensions: [CodingTools, personalTools, secretsStub],
+    providedTools: [{ extension: "browser", tools: ["browser_navigate", "browser_snapshot", "browser_screenshot"] }],
+    runProviders: [({ kind, residentToolNames }) => {
+      grantedLog.push({ kind, tools: [...residentToolNames].sort() });
+      return {
+        extensions: [defineExtension({
+          name: "browser",
+          tools: [
+            Object.assign(defineTool({
+              name: "browser_navigate",
+              description: "stub navigate",
+              parameters: obj({}),
+              replay: "unsafe",
+              execute: async () => ({ output: [{ type: "text", text: "navigated" }] }),
+            }), { governance: { source: { kind: "builtin" as const, extension: "browser" }, trust: "trusted" as const, authz: "write" as const } }),
+          ],
+        })],
+      };
+    }],
+    log: () => {},
+  });
+
+  try {
+    let subPrompt = "";
+    faux.setResponses([
+      (ctx) => {
+        subPrompt = getCurrentSystemPrompt(ctx.messages);
+        return fauxAssistantMessage([fauxToolCall("browser_navigate", {})], { stopReason: "toolUse" });
+      },
+      fauxAssistantMessage("Opened page."),
+    ]);
+
+    const ext = createSubagentExtension(manager);
+    const spawnTool = ext.tools!.find((t) => t.name === "spawn_subagent")!;
+    assert.match(spawnTool.description, /browser=true/);
+
+    const out = await spawnTool.execute(
+      { task: "Open example.com and inspect it", browser: true, mode: "wait" },
+      { conversationId: 1, taskId: 1, callId: "call-browser-flag" } as ToolExecutionApi,
+      BACKGROUND_CONTEXT,
+    );
+    const structured = out.structuredOutput as { mode: string; result: { status: string; summary: string } };
+    assert.equal(structured.mode, "wait");
+    assert.equal(structured.result.status, "completed");
+    assert.equal(grantedLog.length, 1);
+    assert.equal(grantedLog[0]!.kind, "write");
+    for (const expected of ["browser_navigate", "browser_snapshot", "browser_screenshot", "request_secret_injection", "list_available_secrets"]) {
+      assert.ok(grantedLog[0]!.tools.includes(expected), `expected ${expected} to be attached`);
+    }
+    assert.match(subPrompt, /do not substitute web_fetch or a shell CLI/);
+  } finally {
+    await manager.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("spawn_subagent({ browser: true }) returns BROWSER_NOT_CONFIGURED when host has no browser", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aster-subagents-no-browser-"));
+  const workspace = join(dir, "workspace");
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "m1" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  const manager = new SubagentManager({
+    dataDir: dir,
+    workspace,
+    models,
+    defaultModel: { provider: "faux", modelId: "m1" },
+    log: () => {},
+  });
+
+  try {
+    const ext = createSubagentExtension(manager);
+    const spawnTool = ext.tools!.find((t) => t.name === "spawn_subagent")!;
+    const out = await spawnTool.execute(
+      { task: "Open example.com", browser: true } as Record<string, unknown>,
+      { conversationId: 1, taskId: 1, callId: "call-no-browser" } as ToolExecutionApi,
+      BACKGROUND_CONTEXT,
+    );
+    assert.equal(out.isError, true);
+    assert.equal((out.structuredOutput as { error?: { code?: string } }).error?.code, "BROWSER_NOT_CONFIGURED");
+  } finally {
+    await manager.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

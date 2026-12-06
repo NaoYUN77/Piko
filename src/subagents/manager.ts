@@ -131,6 +131,11 @@ export type SubagentSpawnInput = {
   readonly systemPrompt?: string;
   readonly tools?: readonly string[];
   readonly extraTools?: readonly string[];
+  /**
+   * Shorthand for managed browser tasks: automatically sets kind='write' (unless overridden) and
+   * attaches all host-provided browser_* tools plus secret-injection tools when available.
+   */
+  readonly browser?: boolean;
   readonly cwd?: string;
   readonly mode?: "wait" | "background";
   readonly allowWrite?: boolean;
@@ -238,7 +243,7 @@ function buildDefaultSubagentPrompt(
       ? ["Additional connected tools (connectors, MCP servers, etc.) are loaded on demand: call tool_search with a task description or tool name when you need a tool not in your initial list."]
       : []),
     ...(hasBrowserTools
-      ? ["Browser rules: the browser_* tools drive the host-managed Chromium directly (no shell CLI is needed). Prefer browser_snapshot for page structure and browser_screenshot for vision, and take a fresh snapshot after every navigation or DOM change. Fill credentials only through {{secret:...}} handles with browser_type (after request_secret_injection or list_available_secrets) — never type plaintext passwords, and never assemble credentials in bash. On QR-scan logins, SMS/email verification codes or CAPTCHA/slider challenges call browser_request_human_help and wait; never attempt to solve them yourself."]
+      ? ["Browser rules: you were spawned specifically to use the host-managed Chromium browser via browser_* tools (do not substitute web_fetch or a shell CLI). Start with browser_navigate, prefer browser_snapshot for page structure and browser_screenshot for vision, and take a fresh snapshot after every navigation or DOM change. Fill credentials only through {{secret:...}} handles with browser_type (after request_secret_injection or list_available_secrets) — never type plaintext passwords, and never assemble credentials in bash. On QR-scan logins, SMS/email verification codes or CAPTCHA/slider challenges call browser_request_human_help and wait; never attempt to solve them yourself."]
       : []),
     "When finished, return a concise, factual summary of what you observed, changed, and verified. If any source or tool failed, state the failure clearly instead of assuming no updates exist.",
   ].join("\n");
@@ -632,10 +637,33 @@ export class SubagentManager {
       throw new SubagentConcurrencyLimitError(this.active.size, this.maxConcurrent);
     }
 
-    const kind: SubagentKind = input.kind ?? (input.allowWrite === true ? "write" : "readonly");
+    const wantsBrowser = input.browser === true;
+    let effectiveInput = input;
+    if (wantsBrowser) {
+      const browserToolNames = this.providedTools
+        .flatMap((group) => group.tools)
+        .filter((name) => name.startsWith("browser_"));
+      if (browserToolNames.length === 0) {
+        throw Object.assign(
+          new Error("Managed browser is not configured on this host."),
+          { code: "BROWSER_NOT_CONFIGURED" },
+        );
+      }
+      const poolNames = new Set<string>();
+      for (const ext of this.resolvePoolExtensions()) {
+        for (const tool of ext.tools ?? []) poolNames.add(tool.name);
+      }
+      const secretExtras = ["request_secret_injection", "list_available_secrets"].filter((name) => poolNames.has(name));
+      const mergedExtras = [...new Set([...(input.extraTools ?? []), ...browserToolNames, ...secretExtras])];
+      effectiveInput = { ...input, extraTools: mergedExtras };
+    }
+
+    const kind: SubagentKind = wantsBrowser
+      ? "write"
+      : (input.kind ?? (input.allowWrite === true ? "write" : "readonly"));
     const id = `sub_${randomBytes(6).toString("hex")}`;
     const mode = input.mode ?? "wait";
-    const toolPlan = this.planRunTools(input, kind);
+    const toolPlan = this.planRunTools(effectiveInput, kind);
 
     const controller = new AbortController();
     const unattended = input.unattended === true;

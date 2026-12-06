@@ -14,11 +14,14 @@ export function buildSubagentsPromptSection(maxConcurrent: number, browserAvaila
   return [
     "Sub-agent delegation: before executing a complex request or standing routine yourself, decide whether to delegate to isolated sub-agents via spawn_subagent.",
     "ALWAYS delegate FIRST (before running searches or multi-file reads yourself) when:",
+    ...(browserAvailable
+      ? ["- Managed browser tasks: whenever the user asks to open, show, demonstrate, or use the browser, inspect a live/JS-rendered webpage, take a webpage screenshot, log in, or interact with a web UI/form — even for a single-step request — call spawn_subagent({ task: '...', browser: true }) immediately. Do NOT run an `agent-browser` bash command and do NOT call tool_search for `browser_*`."]
+      : []),
     "- The user asks — or a standing routine brief requires — comparing, researching, or evaluating 2+ distinct frameworks, products, topics, sources, or codebase modules (e.g. comparing A, B, and C, gathering news from multiple sources, or auditing multiple modules): dispatch one spawn_subagents batch in your first tool turn rather than running serial searches in the main conversation.",
     "- Heavy multi-step web research, log inspection, or wide file exploration (4+ tool calls) would bloat the main conversation while you only need a concise synthesized result.",
     "- A well-scoped, self-contained implementation or code review can run independently (use kind='write' when edits are required; writers are strictly serialized on the workspace write lock).",
     "Do NOT delegate when:",
-    "- The request can be finished directly in 1-3 tool calls (a single search, checking current time or connector status, reading 1-2 files, a small edit, or setting a reminder).",
+    `- The request can be finished directly in 1-3 tool calls (a single search, checking current time or connector status, reading 1-2 files, a small edit, or setting a reminder)${browserAvailable ? " — except managed browser tasks, which always go through spawn_subagent({ task: '...', browser: true })" : ""}.`,
     "- Steps have tight sequential dependencies, rely heavily on nuanced main-chat context, or require asking the owner clarifying questions.",
     `- Do not spawn one sub-agent per item in a long list; batch related items into 2-4 sub-agents (hard concurrency cap: ${maxConcurrent}).`,
     "Execution & handoff rules:",
@@ -27,7 +30,7 @@ export function buildSubagentsPromptSection(maxConcurrent: number, browserAvaila
     "- Each sub-agent starts fresh with NO main conversation history and NO MEMORY.md: make 'task' self-contained (background, exact goal, constraints, and expected output format).",
     "- Omit 'tools' by default so the sub-agent gets core resident tools plus tool_search; use 'extraTools' to promote specific connected tools; pass 'tools' only when strict minimal-privilege isolation is needed.",
     ...(browserAvailable
-      ? ["- Browser tasks: delegate interactive web work (logins, forms, dashboards) to one spawn_subagent({ kind: 'write' }) with extraTools=[browser_navigate,browser_snapshot,browser_click,browser_type,browser_screenshot,browser_request_human_help,request_secret_injection,list_available_secrets]. The browser sub-agent fills credentials blindly via {{secret:...}} handles and calls browser_request_human_help on QR/SMS/CAPTCHA challenges."]
+      ? ["- Browser tasks: call spawn_subagent({ task: '...', browser: true }). Setting browser=true automatically enables kind='write' and attaches all browser_* tools plus request_secret_injection and list_available_secrets. The browser sub-agent fills credentials blindly via {{secret:...}} handles and calls browser_request_human_help on QR/SMS/CAPTCHA challenges."]
       : []),
     "- Always follow explicit user instructions if the user asks to use or avoid sub-agents.",
   ].join("\n");
@@ -40,7 +43,7 @@ function buildSpawnDescription(manager: SubagentManager): string {
     ? ` On-demand categories discoverable via tool_search or extraTools: ${caps.onDemandCategories.map((c) => `${c.extension} (${c.count})`).join(", ")}.`
     : "";
   const browserNote = caps.availableTools.some((name) => name.startsWith("browser_"))
-    ? " For interactive browser tasks spawn kind='write' with extraTools=[browser_navigate,browser_snapshot,browser_click,browser_type,browser_screenshot,browser_request_human_help,request_secret_injection,list_available_secrets]; the browser sub-agent fills secrets only via {{secret:...}} handles and hands QR/SMS/CAPTCHA challenges to the human with browser_request_human_help."
+    ? " For ANY browser task (opening/showing the browser, visiting live/JS-rendered pages, screenshots, logins, forms, dashboards), pass browser=true — it automatically sets kind='write' and attaches all browser_* tools plus secret-injection tools; never run agent-browser in bash or search tool_search for browser_*."
     : "";
   return (
     "Spawn a bounded sub-agent in an isolated disposable SQLite store to carry out a delegated task. "
@@ -64,12 +67,24 @@ export function createSubagentExtension(
   manager: SubagentManager,
   options: SubagentExtensionOptions = {},
 ) {
+  const browserAvailable = manager
+    .describeToolCapabilities()
+    .availableTools.some((name) => name.startsWith("browser_"));
+
   const spawnSubagent: GovernedTool = {
     ...defineTool({
       name: "spawn_subagent",
       description: buildSpawnDescription(manager),
       parameters: obj({
         task: str({ description: "Clear, self-contained task description and expected output for the sub-agent." }),
+        ...(browserAvailable
+          ? {
+              browser: opt(bool({
+                description:
+                  "Set true to attach the host-managed Chromium browser (all browser_* tools plus secret-injection tools) and automatically run as kind='write'. Use whenever opening, showing, screenshotting, or interacting with a webpage.",
+              })),
+            }
+          : {}),
         systemPrompt: opt(str({ description: "Optional custom system instructions for this sub-agent." })),
         tools: opt(arr(str(), { description: "Optional strict allowlist (lock-cage mode): removes all unlisted tools including tool_search unless listed. Omit for defaults + tool_search." })),
         extraTools: opt(arr(str(), { description: "Optional additional tool names promoted directly alongside defaults (e.g. specific connector/MCP or write tools) without losing default tools or tool_search." })),
@@ -83,8 +98,10 @@ export function createSubagentExtension(
       execute: async (args, api, context) => {
         try {
           const unattended = options.isUnattendedConversation?.(String(api.conversationId)) === true;
+          const { browser, ...restArgs } = args;
           const spawned = await manager.spawn({
-            ...args,
+            ...restArgs,
+            ...(browser === true ? { browser: true } : {}),
             ...(unattended ? { unattended: true } : {}),
           }, context.abortSignal);
           const payload =
@@ -118,6 +135,19 @@ export function createSubagentExtension(
                 message: error.message,
                 activeCount: error.activeCount,
                 maxConcurrent: error.maxConcurrent,
+              },
+            };
+            return {
+              isError: true,
+              output: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+              structuredOutput: payload,
+            };
+          }
+          if ((error as { code?: unknown })?.code === "BROWSER_NOT_CONFIGURED") {
+            const payload = {
+              error: {
+                code: "BROWSER_NOT_CONFIGURED",
+                message: error instanceof Error ? error.message : String(error),
               },
             };
             return {
@@ -265,7 +295,7 @@ export function createSubagentExtension(
 
   const subagentsSection = buildSubagentsPromptSection(
     manager.maxConcurrent,
-    manager.describeToolCapabilities().availableTools.some((name) => name.startsWith("browser_")),
+    browserAvailable,
   );
 
   return defineExtension({
