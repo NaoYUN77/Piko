@@ -39,14 +39,15 @@ test("the system prompt offers the browser only when the host named one", () => 
   const base = { workingDirectory: "/data/workspace", reminders: true };
   const withBrowser = buildInstructions({ ...base, browser: true });
   const withoutBrowser = buildInstructions({ ...base, browser: false });
-  assert.match(withBrowser, /A browser is reachable through the agent-browser command/);
-  assert.match(withBrowser, /never pass a connection flag of your own/);
+  assert.match(withBrowser, /Managed Browser: a host-managed Chromium browser is available on demand/);
+  assert.match(withBrowser, /spawn_subagent\(\{ task: '\.\.\.', browser: true \}\)/);
+  assert.match(withBrowser, /Do NOT run an `agent-browser` CLI command/);
   // The endpoint itself is host context and never appears in the prompt.
   assert.doesNotMatch(withBrowser, /9222/);
-  assert.doesNotMatch(withoutBrowser, /agent-browser/);
+  assert.doesNotMatch(withoutBrowser, /Managed Browser:/);
   assert.equal(
     withoutBrowser,
-    withBrowser.replace(/ A browser is reachable through the agent-browser command.*?does not load\./, ""),
+    withBrowser.replace(/ Managed Browser:.*?\(never try to solve them\)\./, ""),
   );
 });
 
@@ -56,7 +57,7 @@ test("reminders and the browser are independent switches on the same prompt", ()
   const remindersOnly = buildInstructions({ workingDirectory: workspace, reminders: true, browser: false });
   assert.doesNotMatch(none, /Reminders: use reminder_create/);
   assert.match(remindersOnly, /Reminders: use reminder_create/);
-  assert.match(buildInstructions({ workingDirectory: workspace, reminders: false, browser: true }), /agent-browser/);
+  assert.match(buildInstructions({ workingDirectory: workspace, reminders: false, browser: true }), /Managed Browser:/);
   // The workspace is the only thing that varies by deployment besides the two switches.
   assert.match(none, new RegExp(`The working directory is ${workspace}\\.`));
 });
