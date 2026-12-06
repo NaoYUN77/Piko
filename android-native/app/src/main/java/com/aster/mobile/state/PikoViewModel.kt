@@ -8,9 +8,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aster.mobile.AsterEasyTier
 import com.aster.mobile.AsterKeepAliveService
+import com.aster.mobile.AsterNotificationPoster
 import com.aster.mobile.AsterSyncWorker
 import com.aster.mobile.PikoSoundPlayer
 import com.aster.mobile.PikoSynthesis
+import com.aster.mobile.SseEventParser
 import com.aster.mobile.net.ApiException
 import com.aster.mobile.net.ApprovalRequestView
 import com.aster.mobile.net.BrowserHandoffView
@@ -464,16 +466,24 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
     private fun handleEvent(ev: ServerEvent, eventId: Long = 0) {
         // Replay guard: server replays everything after the durable cursor on
         // reconnect — state updates are wanted, audible re-notification is not.
-        if (eventId <= 0 || eventId > sseResumeCursor) {
-            when (ev) {
-                is ServerEvent.RequestDone, is ServerEvent.HostMessage ->
-                    soundPlayer.play(PikoSynthesis.SoundCue.REPLY_DONE)
-                is ServerEvent.ApprovalRequested, is ServerEvent.SecretInjectionRequested,
-                is ServerEvent.BrowserHandoffRequested ->
-                    soundPlayer.play(PikoSynthesis.SoundCue.ATTENTION)
-                is ServerEvent.RequestFailed ->
-                    soundPlayer.play(PikoSynthesis.SoundCue.ERROR)
-                else -> Unit
+        val isFreshEvent = eventId <= 0 || eventId > sseResumeCursor
+        if (isFreshEvent) {
+            if (wasBackgrounded) {
+                // Foreground SSE socket may still be open for 10-60s after onPause() and
+                // consume events ahead of AsterKeepAliveService — post a deduped heads-up
+                // system notification directly so background replies never vanish silently.
+                dispatchBackgroundNotificationIfNeeded(ev)
+            } else {
+                when (ev) {
+                    is ServerEvent.RequestDone, is ServerEvent.HostMessage ->
+                        soundPlayer.play(PikoSynthesis.SoundCue.REPLY_DONE)
+                    is ServerEvent.ApprovalRequested, is ServerEvent.SecretInjectionRequested,
+                    is ServerEvent.BrowserHandoffRequested ->
+                        soundPlayer.play(PikoSynthesis.SoundCue.ATTENTION)
+                    is ServerEvent.RequestFailed ->
+                        soundPlayer.play(PikoSynthesis.SoundCue.ERROR)
+                    else -> Unit
+                }
             }
         }
         when (ev) {
@@ -658,6 +668,49 @@ class PikoViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             is ServerEvent.Ignored -> Unit
+        }
+    }
+
+    private fun dispatchBackgroundNotificationIfNeeded(ev: ServerEvent) {
+        if (!keepAlivePrefs.getBoolean("notifyEnabled", true)) return
+        when (ev) {
+            is ServerEvent.RequestDone -> {
+                val text = ev.message.text.trim()
+                if (ev.message.role == "assistant" && text.isNotEmpty()) {
+                    val body = SseEventParser.truncateSummary(text, SseEventParser.MAX_SUMMARY_CHARS)
+                    val key = if (ev.requestId.isNotBlank()) "reply:${ev.requestId}" else "reply:${body.hashCode()}"
+                    AsterNotificationPoster.postDedup(app, key, "Piko 已回复", body)
+                }
+            }
+            is ServerEvent.HostMessage -> {
+                val title = SseEventParser.hostMessageTitle(ev.source)
+                val raw = ev.message.text.trim()
+                val body = if (raw.isEmpty()) "收到一条新提醒" else SseEventParser.truncateSummary(raw, SseEventParser.MAX_SUMMARY_CHARS)
+                val key = if (ev.message.id.isNotBlank()) "host:${ev.message.id}" else "host:${body.hashCode()}"
+                AsterNotificationPoster.postDedup(app, key, title, body)
+            }
+            is ServerEvent.ApprovalRequested -> {
+                val body = SseEventParser.truncateSummary(
+                    "${ev.approval.toolName}（请进入应用查看详情）",
+                    SseEventParser.MAX_SUMMARY_CHARS,
+                )
+                AsterNotificationPoster.postDedup(app, "approval:${ev.approval.id}", "需要你审批", body)
+            }
+            is ServerEvent.BrowserHandoffRequested -> {
+                val body = SseEventParser.truncateSummary(
+                    ev.handoff.title.ifBlank { ev.handoff.url.ifBlank { "请打开 Piko 完成页面验证" } },
+                    SseEventParser.MAX_SUMMARY_CHARS,
+                )
+                AsterNotificationPoster.postDedup(app, "handoff:${ev.handoff.id}", "浏览器需要你接管", body)
+            }
+            is ServerEvent.SecretInjectionRequested -> {
+                val body = SseEventParser.truncateSummary(
+                    ev.request.purpose.ifBlank { "请打开 Piko 授权凭据" },
+                    SseEventParser.MAX_SUMMARY_CHARS,
+                )
+                AsterNotificationPoster.postDedup(app, "secret:${ev.request.id}", "需要安全凭据", body)
+            }
+            else -> Unit
         }
     }
 

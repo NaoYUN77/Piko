@@ -376,36 +376,7 @@ public class AsterKeepAliveService extends Service {
         keepAlive.enableVibration(false);
         manager.createNotificationChannel(keepAlive);
 
-        if (manager.getNotificationChannel(CHANNEL_ALERTS_V2) == null) {
-            NotificationChannel alerts = new NotificationChannel(
-                CHANNEL_ALERTS_V2,
-                "Piko 提醒",
-                NotificationManager.IMPORTANCE_HIGH
-            );
-            alerts.setDescription("敏感操作审批、定时提醒与后台任务通知");
-            alerts.setSound(
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            );
-            alerts.enableVibration(true);
-            alerts.setVibrationPattern(new long[]{0, 180, 120, 220});
-            manager.createNotificationChannel(alerts);
-        }
-
-        if (manager.getNotificationChannel(CHANNEL_ALERTS_SILENT) == null) {
-            NotificationChannel silent = new NotificationChannel(
-                CHANNEL_ALERTS_SILENT,
-                "Piko 静音提醒",
-                NotificationManager.IMPORTANCE_DEFAULT
-            );
-            silent.setDescription("静音模式下的系统通知");
-            silent.setSound(null, null);
-            silent.enableVibration(false);
-            manager.createNotificationChannel(silent);
-        }
+        AsterNotificationPoster.ensureAlertChannels(this);
     }
 
     private Notification buildKeepAliveNotification(boolean online) {
@@ -631,7 +602,7 @@ public class AsterKeepAliveService extends Service {
         if (alert == null) return;
         // The cursor makes replays possible; a replayed event must not re-notify the user.
         if (!rememberDedupKey(alert.dedupKey)) return;
-        postSystemNotification(alert.title, alert.body);
+        AsterNotificationPoster.postDedup(this, alert.dedupKey, alert.title, alert.body, muted);
     }
 
     private synchronized boolean rememberDedupKey(String key) {
@@ -650,32 +621,6 @@ public class AsterKeepAliveService extends Service {
     }
 
     void postSystemNotification(String title, String body) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-                return;
-            }
-        }
-
-        String channelId = muted ? CHANNEL_ALERTS_SILENT : CHANNEL_ALERTS_V2;
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_stat_piko)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true)
-            .setPriority(muted ? NotificationCompat.PRIORITY_DEFAULT : NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setContentIntent(buildLaunchIntent());
-
-        if (muted) {
-            builder.setSilent(true);
-        }
-
-        try {
-            NotificationManagerCompat.from(this).notify(nextAlertId.incrementAndGet(), builder.build());
-        } catch (SecurityException e) {
-            Log.w(TAG, "Missing POST_NOTIFICATIONS permission when dispatching alert", e);
-        }
+        AsterNotificationPoster.post(this, title, body, muted);
     }
 }

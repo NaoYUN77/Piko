@@ -173,11 +173,13 @@ class PikoSseClient(
                                 lastEventId.accumulateAndGet(id) { cur, next -> maxOf(cur, next) }
                                 cursorStore.save(id)
                             }
-                            onEvent(ServerEventParser.parse(eventType, data), if (id > 0) id else lastEventId.get())
+                            // Pass 0L for non-persisted live events so replay guards never
+                            // mistake them for historical replays (id <= sseResumeCursor).
+                            onEvent(ServerEventParser.parse(eventType, data), if (id > 0) id else 0L)
                         }
                     }
                     parser.flush { eventType, data, id ->
-                        onEvent(ServerEventParser.parse(eventType, data), if (id > 0) id else lastEventId.get())
+                        onEvent(ServerEventParser.parse(eventType, data), if (id > 0) id else 0L)
                     }
                 }
             }
