@@ -10,6 +10,7 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "suppres
 export type RunTrigger = "schedule" | "manual";
 
 export type RoutineSchedule =
+  | { kind: "once"; at: string }
   | { kind: "daily"; at: string }
   | { kind: "weekly"; days: number[]; at: string }
   | { kind: "every"; minutes: number; from?: string; to?: string };
@@ -48,7 +49,7 @@ export type RoutineItem = {
   updatedAt: string;
   schedule: {
     routineId: number;
-    kind: "daily" | "weekly" | "every";
+    kind: "once" | "daily" | "weekly" | "every";
     spec: RoutineSchedule;
     nextDueAt: string;
     lastRunAt: string | null;

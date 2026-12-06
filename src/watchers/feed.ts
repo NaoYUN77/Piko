@@ -152,7 +152,8 @@ export class FeedCheck implements SourceCheck {
           },
           signal: combined,
         });
-      } catch {
+      } catch (err) {
+        if (signal.aborted) throw err;
         throw failure("WATCH_FETCH_TIMEOUT");
       }
 

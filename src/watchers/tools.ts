@@ -68,6 +68,13 @@ function planTarget(kind: WatchKind, rawTarget: string, label: string | undefine
   }
   if (kind === "feed" || kind === "x") {
     const url = parseFeedTarget(target);
+    const host = new URL(url).hostname.toLowerCase();
+    if (kind === "x" && (host === "x.com" || host === "www.x.com" || host === "twitter.com" || host === "www.twitter.com")) {
+      throw new WatchError(
+        "WATCH_TARGET_INVALID",
+        "x.com and twitter.com profile pages do not expose RSS/Atom feeds directly. Pass an RSS/Atom bridge URL (e.g. RSSHub/Nitter feed) for kind='x', or use routine_create (mode='agent') with exa_search/web_search to monitor X accounts on a schedule.",
+      );
+    }
     return {
       target: url,
       location: url,
@@ -114,7 +121,7 @@ export function createWatchersExtension(store: WatchRuntimeStore, options: Watch
     name: "watch_create",
     description:
       "Start watching something and notify this conversation when new events arrive. "
-      + "kind=feed or x watches an RSS/Atom URL; github_run watches completed CI runs in owner/repo; "
+      + "kind=feed watches an RSS/Atom URL; kind=x watches an RSS/Atom bridge URL for an X account (NOT a raw x.com/twitter.com profile URL — to monitor X accounts without an RSS bridge, use routine_create with mode='agent' and exa_search/web_search instead); github_run watches completed CI runs in owner/repo; "
       + "github_pr watches one pull request (owner/repo#123); github_events watches closed issues in owner/repo. "
       + "By default (deliveryMode='triage'), new events are evaluated by a read-only Sub-agent to decide notify / digest / suppress; "
       + "pass deliveryMode='direct' to push raw updates immediately without LLM triage, or pass triagePrompt to specify custom filter criteria. "

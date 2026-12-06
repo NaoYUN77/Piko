@@ -169,3 +169,42 @@ test("the process kill switch dispatches nothing and keeps the queue", async () 
     assert.equal(store.runs(view.id)[0]?.status, "queued");
   }, { now: time.now, config: config({ paused: true }) });
 });
+
+test("a one-time (kind=once) agent routine executes on time, delivers output, and auto-stops", async () => {
+  const time = clock("2026-11-14T10:00:00.000Z");
+  await withRuntime(async ({ store, runtime, sent }) => {
+    const runAt = new Date(time.now().getTime() + 2 * 60_000).toISOString();
+    const view = store.create({
+      chatId: "chat-1",
+      title: "2-min briefing",
+      timezone: "Asia/Shanghai",
+      mode: "agent",
+      brief: "Fetch today's AI briefing and send it.",
+      delivery: "always",
+      schedule: { kind: "once", at: runAt },
+      now: time.now(),
+    });
+    assert.equal(view.status, "active");
+    assert.equal(view.schedule.kind, "once");
+
+    // Before due time: nothing runs.
+    time.advance(60_000);
+    const early = await runtime.tickOnce();
+    assert.equal(early.ran, 0);
+    assert.equal(sent.length, 0);
+
+    // At due time: runs once, delivers agent output, and marks routine stopped.
+    time.advance(60_000);
+    const due = await runtime.tickOnce();
+    assert.equal(due.ran, 1);
+    assert.equal(due.delivered, 1);
+    assert.equal(sent.length, 1);
+    assert.equal(store.get(view.id)?.status, "stopped");
+
+    // Subsequent ticks never re-run the retired one-time routine.
+    time.advance(600_000);
+    const again = await runtime.tickOnce();
+    assert.equal(again.ran, 0);
+    assert.equal(sent.length, 1);
+  }, { now: time.now });
+});

@@ -1,7 +1,7 @@
 export type RoutineMode = "notify" | "agent";
 export type RoutineDelivery = "always" | "report";
 export type RoutineStatus = "active" | "paused" | "stopped";
-export type ScheduleKind = "daily" | "weekly" | "every";
+export type ScheduleKind = "once" | "daily" | "weekly" | "every";
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "suppressed" | "skipped";
 export type RunTrigger = "schedule" | "manual";
 
@@ -11,6 +11,7 @@ export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as con
 export type Weekday = (typeof WEEKDAYS)[number];
 
 export type RoutineSchedule =
+  | { readonly kind: "once"; readonly at: string }
   | { readonly kind: "daily"; readonly at: string }
   | { readonly kind: "weekly"; readonly days: readonly number[]; readonly at: string }
   | { readonly kind: "every"; readonly minutes: number; readonly from?: string; readonly to?: string };

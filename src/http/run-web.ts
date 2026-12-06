@@ -122,7 +122,18 @@ export async function runWebMode(
           config: config.watchers,
           deliver: async (_chatId, text, _threadTs, deliverySignal, deliveryKey) => {
             if (host === undefined) throw new Error("Web host delivery is not ready");
-            return (await host.send("watch", text, deliverySignal, deliveryKey)).id;
+            const delivered = await host.send("watch", text, deliverySignal, deliveryKey);
+            try {
+              runtimeHost?.ingestEvent({
+                kind: "poll.feed",
+                source: "watchers",
+                ...(deliveryKey === undefined ? {} : { dedupeKey: deliveryKey }),
+                payload: { messageId: delivered.id, preview: text.slice(0, 400) },
+              });
+            } catch {
+              // Observability / trigger ingestion must never block watcher delivery.
+            }
+            return delivered.id;
           },
           chatId: ownerId,
           signal,
@@ -489,11 +500,28 @@ export async function runWebMode(
     });
     await app.listen({ port: web.port, host: web.host });
     worker.start();
+    const reminderChannel = host.reminderChannel();
     scheduler = reminders === undefined
       ? undefined
       : new (await import("../reminders.js")).ReminderScheduler({
           store: reminders,
-          client: host.reminderChannel(),
+          client: {
+            ...reminderChannel,
+            send: async (target, text, deliverySignal, threadTs, deliveryKey) => {
+              const messageId = await reminderChannel.send(target, text, deliverySignal, threadTs, deliveryKey);
+              try {
+                runtimeHost?.ingestEvent({
+                  kind: "time.reminder",
+                  source: "reminders",
+                  ...(deliveryKey === undefined ? {} : { dedupeKey: deliveryKey }),
+                  payload: { messageId, preview: text.slice(0, 400) },
+                });
+              } catch {
+                // Observability / trigger ingestion must never block reminder delivery.
+              }
+              return messageId;
+            },
+          },
           signal,
           log: (line) => console.error(line),
         });
@@ -503,8 +531,20 @@ export async function runWebMode(
           store: routinesStore,
           config: config.routines,
           chatId: ownerId,
-          deliver: async (_chatId, text, deliverySignal, deliveryKey) =>
-            (await host!.send("routine", text, deliverySignal, deliveryKey)).id,
+          deliver: async (_chatId, text, deliverySignal, deliveryKey) => {
+            const delivered = await host!.send("routine", text, deliverySignal, deliveryKey);
+            try {
+              runtimeHost?.ingestEvent({
+                kind: "time.cron",
+                source: "routines",
+                ...(deliveryKey === undefined ? {} : { dedupeKey: deliveryKey }),
+                payload: { messageId: delivered.id, preview: text.slice(0, 400) },
+              });
+            } catch {
+              // Observability / trigger ingestion must never block routine delivery.
+            }
+            return delivered.id;
+          },
           run: (request) => gate.run(() => agent!.routineRun(request)),
           signal,
           log: (line) => console.error(line),
