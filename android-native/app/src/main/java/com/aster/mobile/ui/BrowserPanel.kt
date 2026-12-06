@@ -734,35 +734,37 @@ fun BrowserWindowSheet(
                 }
             }
 
-            // Compact browser nav bar: ← → ↻ + 🔒 URL pill.
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NavButton(Icons.Outlined.ArrowBack, "后退") { vm.browserNavigate("back") }
-                NavButton(Icons.Outlined.ArrowForward, "前进") { vm.browserNavigate("forward") }
-                NavButton(Icons.Outlined.Refresh, "刷新") { vm.browserNavigate("reload") }
-                Spacer(Modifier.width(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Piko.card,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
-                    modifier = Modifier.weight(1f),
+            // Compact browser nav bar: ← → ↻ + 🔒 URL pill (only needed in screencast fallback; VNC shows Chromium's native tabs & address bar).
+            if (!(useVnc && canUseVnc)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    NavButton(Icons.Outlined.ArrowBack, "后退") { vm.browserNavigate("back") }
+                    NavButton(Icons.Outlined.ArrowForward, "前进") { vm.browserNavigate("forward") }
+                    NavButton(Icons.Outlined.Refresh, "刷新") { vm.browserNavigate("reload") }
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Piko.card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Piko.border),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Outlined.Lock, null, tint = Piko.textMuted, modifier = Modifier.size(11.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            status.url.ifBlank { pendingHandoff?.url.orEmpty().ifBlank { "about:blank" } },
-                            color = Piko.textSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Outlined.Lock, null, tint = Piko.textMuted, modifier = Modifier.size(11.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                status.url.ifBlank { pendingHandoff?.url.orEmpty().ifBlank { "about:blank" } },
+                                color = Piko.textSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -775,7 +777,7 @@ fun BrowserWindowSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(12.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .border(1.dp, Piko.border, RoundedCornerShape(10.dp))
                         .background(Piko.shell),
@@ -873,7 +875,7 @@ private fun VncWebViewStage(
 ) {
     val cleanBase = remember(baseUrl) { baseUrl.trimEnd('/') }
     val initialUrl = remember(cleanBase) {
-        "$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}"
+        "$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}&resize=1"
     }
     AndroidView(
         modifier = modifier,
@@ -904,7 +906,7 @@ private fun VncWebViewStage(
         update = { webView ->
             if (webView.tag != cleanBase) {
                 webView.tag = cleanBase
-                webView.loadUrl("$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}")
+                webView.loadUrl("$cleanBase/vnc?viewOnly=${if (interactive) 0 else 1}&resize=1")
             } else {
                 webView.evaluateJavascript(
                     "window.__pikoSetVncInteractive && window.__pikoSetVncInteractive($interactive);",

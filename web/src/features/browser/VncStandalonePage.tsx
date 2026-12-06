@@ -15,7 +15,7 @@ declare global {
 export function VncStandalonePage() {
   const [params] = useSearchParams();
   const initialInteractive = useMemo(() => params.get("viewOnly") !== "1", [params]);
-  const resizeSession = useMemo(() => params.get("resize") === "1", [params]);
+  const resizeSession = useMemo(() => params.get("resize") !== "0", [params]);
   const [interactive, setInteractive] = useState(initialInteractive);
 
   useEffect(() => {

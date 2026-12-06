@@ -6,7 +6,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { pathToFileURL } from "node:url";
 
@@ -207,8 +207,11 @@ export function createBrowserLauncherServer(options = {}) {
       const tigerVncBin = vncPort > 0 ? resolveTigerVnc() : null;
       const chromeCommonArgs = [
         "--no-sandbox",
+        "--test-type",
         "--disable-dev-shm-usage",
         "--disable-blink-features=AutomationControlled",
+        "--disable-session-crashed-bubble",
+        "--hide-crash-restore-bubble",
         "--no-first-run",
         "--no-default-browser-check",
         `--window-size=${windowSize}`,
@@ -259,7 +262,29 @@ export function createBrowserLauncherServer(options = {}) {
           const displayEnv = { ...process.env, DISPLAY: display };
           const openboxBin = resolveOpenbox();
           if (openboxBin) {
-            const wProc = spawnImpl(openboxBin, [], {
+            const rcPath = "/tmp/piko-openbox-rc.xml";
+            try {
+              writeFileSync(
+                rcPath,
+                [
+                  '<?xml version="1.0" encoding="UTF-8"?>',
+                  '<openbox_config xmlns="http://openbox.org/3.4/rc">',
+                  "  <applications>",
+                  '    <application class="*">',
+                  "      <decor>no</decor>",
+                  "      <maximized>yes</maximized>",
+                  "    </application>",
+                  "  </applications>",
+                  "</openbox_config>",
+                  "",
+                ].join("\n"),
+                "utf8",
+              );
+            } catch {
+              // Ignore config write errors; openbox falls back to defaults.
+            }
+            const wmArgs = existsSync(rcPath) ? ["--config-file", rcPath] : [];
+            const wProc = spawnImpl(openboxBin, wmArgs, {
               detached: process.platform !== "win32",
               stdio: ["ignore", "inherit", "inherit"],
               env: displayEnv,
@@ -268,6 +293,9 @@ export function createBrowserLauncherServer(options = {}) {
             wProc.on("exit", () => {
               if (wmProc === wProc) wmProc = null;
             });
+            // Let openbox claim the EWMH window manager selection before Chromium opens so
+            // --start-maximized + dynamic SetDesktopSize reflow fill 100% edge-to-edge.
+            await new Promise((resolve) => setTimeout(resolve, 250));
           }
 
           const cProc = spawnImpl(chromeBin, [...chromeCommonArgs, "--start-maximized", "about:blank"], {
